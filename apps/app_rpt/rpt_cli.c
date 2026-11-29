@@ -1033,6 +1033,11 @@ int rpt_do_sendall(int fd, int argc, const char *const *argv)
 		}
 	}
 
+	/* USRP metadata may inject non-UTF-8; do not forward it onto SIP/WebSocket (#1356) */
+	if (!rpt_is_valid_utf8(str, used)) {
+		return RESULT_FAILURE;
+	}
+
 	for (i = 0; i < nrpts; i++) {
 		if (!strcmp(nodename, rpt_vars[i].name)) {
 			struct rpt *myrpt = &rpt_vars[i];

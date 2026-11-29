@@ -1801,8 +1801,26 @@ static int distribute_to_all_links(struct rpt *myrpt, struct rpt_link *mylink, c
 		return -1;
 	}
 
+	/*
+	 * Phone mode is not required for WebRTC/PJSIP (Rpt(node) without P/D/R/S).
+	 * Drop non-UTF-8 text before any forward so browser WebSocket clients with
+	 * phonemode NONE cannot be disconnected by binary USRP metadata (#1356).
+	 */
+	if (wf->frametype == AST_FRAME_TEXT && wf->data.ptr) {
+		size_t textlen = wf->datalen ? strnlen(wf->data.ptr, wf->datalen) : strlen(wf->data.ptr);
+
+		if (!rpt_is_valid_utf8(wf->data.ptr, textlen)) {
+			rpt_mutex_unlock(&myrpt->lock);
+			return 0;
+		}
+	}
+
 	RPT_LIST_TRAVERSE(myrpt->links, l, l_it) {
 		if (l->name[0] == '0') {
+			continue;
+		}
+		/* Phone-mode links have no use for node-to-node text (M/K/D/telemetry). */
+		if (l->phonemode != RPT_PHONE_MODE_NONE) {
 			continue;
 		}
 		/* dont send back from where it came */

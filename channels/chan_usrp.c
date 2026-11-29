@@ -453,6 +453,75 @@ static int usrp_digit_end(struct ast_channel *ast, char digit, unsigned int dura
 }
 
 /*!
+ * \brief Return 1 if buf[0..len) is valid UTF-8 (including empty).
+ *
+ * USRP text can carry binary DMR metadata. Queuing that as AST_FRAME_TEXT lets
+ * app_rpt forward it onto SIP/WebSocket links, which must fail closed on bad UTF-8.
+ */
+static int usrp_text_is_utf8(const char *buf, size_t len)
+{
+	size_t i = 0;
+
+	while (i < len) {
+		unsigned char c = (unsigned char) buf[i];
+		unsigned char c1;
+		size_t need;
+		size_t j;
+
+		if (c <= 0x7f) {
+			i++;
+			continue;
+		}
+		if ((c & 0xe0) == 0xc0) {
+			need = 1;
+			if (c < 0xc2) {
+				return 0; /* overlong */
+			}
+		} else if ((c & 0xf0) == 0xe0) {
+			need = 2;
+		} else if ((c & 0xf8) == 0xf0) {
+			need = 3;
+			if (c > 0xf4) {
+				return 0;
+			}
+		} else {
+			return 0;
+		}
+		if (i + need >= len) {
+			return 0;
+		}
+		c1 = (unsigned char) buf[i + 1];
+		/* Lead-specific second-byte ranges (overlong / surrogate / out of range) */
+		if (c == 0xe0) {
+			if (c1 < 0xa0 || c1 > 0xbf) {
+				return 0;
+			}
+		} else if (c == 0xed) {
+			if (c1 < 0x80 || c1 > 0x9f) {
+				return 0;
+			}
+		} else if (c == 0xf0) {
+			if (c1 < 0x90 || c1 > 0xbf) {
+				return 0;
+			}
+		} else if (c == 0xf4) {
+			if (c1 < 0x80 || c1 > 0x8f) {
+				return 0;
+			}
+		} else if ((c1 & 0xc0) != 0x80) {
+			return 0;
+		}
+		for (j = 2; j <= need; j++) {
+			if (((unsigned char) buf[i + j] & 0xc0) != 0x80) {
+				return 0;
+			}
+		}
+		i += need + 1;
+	}
+	return 1;
+}
+
+/*!
  * \brief Asterisk read function.
  * \param ast		Asterisk channel.
  * \retval 			Asterisk frame.
@@ -495,16 +564,21 @@ static struct ast_frame *usrp_xread(struct ast_channel *ast)
 			if (bufhdrp->type == USRP_TYPE_TEXT) {
 				if (datalen > 0) {
 					size_t textlen = strnlen(bufdata, datalen);
-					struct ast_frame wf = {
-						.frametype = AST_FRAME_TEXT,
-						.data.ptr = bufdata,
-						.datalen = textlen + 1,
-						.src = __PRETTY_FUNCTION__,
-					};
 
 					/* Ensure NUL-termination within the receive buffer */
 					bufdata[textlen] = '\0';
-					ast_queue_frame(ast, &wf);
+					if (!usrp_text_is_utf8(bufdata, textlen)) {
+						ast_debug(3, "Channel %s: Dropping non-UTF-8 USRP text (%zu bytes)\n", ast_channel_name(ast), textlen);
+					} else {
+						struct ast_frame wf = {
+							.frametype = AST_FRAME_TEXT,
+							.data.ptr = bufdata,
+							.datalen = textlen + 1,
+							.src = __PRETTY_FUNCTION__,
+						};
+
+						ast_queue_frame(ast, &wf);
+					}
 				}
 			} else if (datalen == USRP_VOICE_FRAME_SIZE) {
 				qp = ast_malloc(sizeof(struct usrp_rxq));

@@ -110,3 +110,11 @@ void update_timer(int *timer_ptr, int elap, int end_val);
  * \retval -1 if the buffer is full or a formatting error occurred.
  */
 int snprintf_append(char *buf, size_t size, size_t *used, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+
+/*!
+ * \brief Return 1 if buf[0..len) is valid UTF-8 (including empty).
+ *
+ * Used to keep binary/non-UTF-8 text (e.g. USRP DMR metadata) off SIP/WebSocket
+ * links that must fail closed on invalid text frames.
+ */
+int rpt_is_valid_utf8(const char *buf, size_t len);
