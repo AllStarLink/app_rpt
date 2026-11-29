@@ -14,6 +14,7 @@
 #include "asterisk/file.h"
 #include "asterisk/cli.h"
 #include "asterisk/pbx.h" /* functions */
+#include "asterisk/utf8.h"
 
 #include "app_rpt.h"
 #include "rpt_lock.h"
@@ -84,7 +85,7 @@ int rpt_sendtext_cb(void *obj, void *arg, int flags)
 		return 0;
 	}
 	/* Rpt(node) without P/D/R/S can be WebRTC with phonemode NONE; keep text UTF-8 */
-	if (!rpt_is_valid_utf8(str, strlen(str))) {
+	if (!ast_utf8_is_valid(str)) {
 		return 0;
 	}
 	if (link->chan) {

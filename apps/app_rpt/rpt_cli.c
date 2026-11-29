@@ -13,6 +13,7 @@
 #include "asterisk/pbx.h"
 #include "asterisk/cli.h"
 #include "asterisk/format_cache.h" /* use ast_format_slin */
+#include "asterisk/utf8.h"
 
 #include "app_rpt.h"
 #include "rpt_lock.h"
@@ -1034,7 +1035,7 @@ int rpt_do_sendall(int fd, int argc, const char *const *argv)
 	}
 
 	/* USRP metadata may inject non-UTF-8; do not forward it onto SIP/WebSocket (#1356) */
-	if (!rpt_is_valid_utf8(str, used)) {
+	if (!ast_utf8_is_validn(str, used)) {
 		/*
 		 * res2cli() maps RESULT_FAILURE to CLI_SUCCESS, so tell the operator here.
 		 * Leave res2cli alone so other RESULT_FAILURE paths stay unchanged.

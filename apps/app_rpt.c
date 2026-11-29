@@ -287,6 +287,7 @@
 #include <termios.h>
 
 #include "asterisk/utils.h"
+#include "asterisk/utf8.h"
 #include "asterisk/lock.h"
 #include "asterisk/file.h"
 #include "asterisk/logger.h"
@@ -1809,7 +1810,7 @@ static int distribute_to_all_links(struct rpt *myrpt, struct rpt_link *mylink, c
 	if (wf->frametype == AST_FRAME_TEXT && wf->data.ptr) {
 		size_t textlen = wf->datalen ? strnlen(wf->data.ptr, wf->datalen) : strlen(wf->data.ptr);
 
-		if (!rpt_is_valid_utf8(wf->data.ptr, textlen)) {
+		if (!ast_utf8_is_validn(wf->data.ptr, textlen)) {
 			rpt_mutex_unlock(&myrpt->lock);
 			return 0;
 		}
