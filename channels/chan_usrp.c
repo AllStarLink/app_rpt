@@ -173,6 +173,31 @@ static struct ast_channel_tech usrp_tech = {
  */
 #define MAX_CHANS 16
 static struct usrp_pvt *usrp_channels[MAX_CHANS] = { NULL };
+AST_MUTEX_DEFINE_STATIC(usrp_channels_lock);
+
+/*!
+ * \brief Remove a private from usrp_channels.
+ * \param pvt Private to clear from the table.
+ * \retval 1 if the entry was found and cleared.
+ * \retval 0 if the private was not in the table.
+ */
+static int usrp_channels_remove(struct usrp_pvt *pvt)
+{
+	int i;
+	int found = 0;
+
+	ast_mutex_lock(&usrp_channels_lock);
+	for (i = 0; i < MAX_CHANS; i++) {
+		if (usrp_channels[i] == pvt) {
+			usrp_channels[i] = NULL;
+			found = 1;
+			break;
+		}
+	}
+	ast_mutex_unlock(&usrp_channels_lock);
+
+	return found;
+}
 
 /*!
  * \brief Handle Asterisk CLI request for show.
@@ -184,8 +209,14 @@ static struct usrp_pvt *usrp_channels[MAX_CHANS] = { NULL };
 static char *handle_usrp_show(struct ast_cli_entry *e, int cmd, struct ast_cli_args *a)
 {
 	char s[256];
+	char stream[80];
 	struct usrp_pvt *pvt;
 	int i;
+	int active;
+	char txkey;
+	int rxkey;
+	unsigned long readct;
+	unsigned long writect;
 
 	switch (cmd) {
 	case CLI_INIT:
@@ -197,10 +228,20 @@ static char *handle_usrp_show(struct ast_cli_entry *e, int cmd, struct ast_cli_a
 	}
 
 	for (i = 0; i < MAX_CHANS; i++) {
+		ast_mutex_lock(&usrp_channels_lock);
 		pvt = usrp_channels[i];
-		if (pvt) {
-			snprintf(s, sizeof(s), "Channel %s: Tx keyed %-3s, Rx keyed %d, Read %lu, Write %lu", pvt->stream,
-				(pvt->txkey) ? "yes" : "no", pvt->rxkey, pvt->readct, pvt->writect);
+		active = pvt != NULL;
+		if (active) {
+			ast_copy_string(stream, pvt->stream, sizeof(stream));
+			txkey = pvt->txkey;
+			rxkey = pvt->rxkey;
+			readct = pvt->readct;
+			writect = pvt->writect;
+		}
+		ast_mutex_unlock(&usrp_channels_lock);
+		if (active) {
+			snprintf(s, sizeof(s), "Channel %s: Tx keyed %-3s, Rx keyed %d, Read %lu, Write %lu", stream, txkey ? "yes" : "no",
+				rxkey, readct, writect);
 			ast_cli(a->fd, "%s\n", s);
 		}
 	}
@@ -315,20 +356,25 @@ static struct usrp_pvt *usrp_alloc(void *data)
 	}
 	if (bind(pvt->usrp, &si_me, sizeof(si_me)) == -1) {
 		ast_log(LOG_WARNING, "Unable to bind port for USRP connection %s\n", stream);
+		close(pvt->usrp);
 		ast_free(pvt);
 		return NULL;
 	}
-	/* TODO: do we need locking for this? */
+	ast_mutex_lock(&usrp_channels_lock);
 	for (o_slot = 0; o_slot < MAX_CHANS; o_slot++) {
 		if (!usrp_channels[o_slot]) {
 			break;
 		}
 	}
 	if (o_slot >= MAX_CHANS) {
+		ast_mutex_unlock(&usrp_channels_lock);
 		ast_log(LOG_WARNING, "Unable to find empty usrp_channels[] entry\n");
+		close(pvt->usrp);
+		ast_free(pvt);
 		return NULL;
 	}
 	usrp_channels[o_slot] = pvt;
+	ast_mutex_unlock(&usrp_channels_lock);
 	return pvt;
 }
 
@@ -340,7 +386,6 @@ static struct usrp_pvt *usrp_alloc(void *data)
 static int usrp_hangup(struct ast_channel *ast)
 {
 	struct usrp_pvt *p;
-	int i;
 
 	p = ast_channel_tech_pvt(ast);
 	ast_debug(1, "usrp hangup(%s)\n", ast_channel_name(ast));
@@ -352,14 +397,7 @@ static int usrp_hangup(struct ast_channel *ast)
 	if (p->dsp) {
 		ast_dsp_free(p->dsp);
 	}
-	/* TODO: do we need locking for this? */
-	for (i = 0; i < MAX_CHANS; i++) {
-		if (usrp_channels[i] == p) {
-			usrp_channels[i] = NULL;
-			break;
-		}
-	}
-	if (i >= MAX_CHANS) {
+	if (!usrp_channels_remove(p)) {
 		ast_log(LOG_WARNING, "Unable to delete usrp_channels[] entry %s\n", ast_channel_name(ast));
 	}
 	usrp_destroy(p);
@@ -794,6 +832,7 @@ static struct ast_channel *usrp_request(const char *type, struct ast_format_cap 
 	if (pvt) {
 		tmp = usrp_new(pvt, AST_STATE_DOWN, assignedids, requestor);
 		if (!tmp) {
+			usrp_channels_remove(pvt);
 			usrp_destroy(pvt);
 		}
 	}
