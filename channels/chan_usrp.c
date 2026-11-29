@@ -209,14 +209,9 @@ static int usrp_channels_remove(struct usrp_pvt *pvt)
 static char *handle_usrp_show(struct ast_cli_entry *e, int cmd, struct ast_cli_args *a)
 {
 	char s[256];
-	char stream[80];
 	struct usrp_pvt *pvt;
 	int i;
 	int active;
-	char txkey;
-	int rxkey;
-	unsigned long readct;
-	unsigned long writect;
 
 	switch (cmd) {
 	case CLI_INIT:
@@ -228,20 +223,16 @@ static char *handle_usrp_show(struct ast_cli_entry *e, int cmd, struct ast_cli_a
 	}
 
 	for (i = 0; i < MAX_CHANS; i++) {
+		active = 0;
 		ast_mutex_lock(&usrp_channels_lock);
 		pvt = usrp_channels[i];
-		active = pvt != NULL;
-		if (active) {
-			ast_copy_string(stream, pvt->stream, sizeof(stream));
-			txkey = pvt->txkey;
-			rxkey = pvt->rxkey;
-			readct = pvt->readct;
-			writect = pvt->writect;
+		if (pvt) {
+			snprintf(s, sizeof(s), "Channel %s: Tx keyed %-3s, Rx keyed %d, Read %lu, Write %lu", pvt->stream,
+				pvt->txkey ? "yes" : "no", pvt->rxkey, pvt->readct, pvt->writect);
+			active = 1;
 		}
 		ast_mutex_unlock(&usrp_channels_lock);
 		if (active) {
-			snprintf(s, sizeof(s), "Channel %s: Tx keyed %-3s, Rx keyed %d, Read %lu, Write %lu", stream, txkey ? "yes" : "no",
-				rxkey, readct, writect);
 			ast_cli(a->fd, "%s\n", s);
 		}
 	}
