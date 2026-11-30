@@ -176,12 +176,13 @@ static struct usrp_pvt *usrp_channels[MAX_CHANS] = { NULL };
 AST_MUTEX_DEFINE_STATIC(usrp_channels_lock);
 
 /*!
- * \brief Remove a private from usrp_channels.
- * \param pvt Private to clear from the table.
+ * \brief Unregister a channel private from the usrp_channels[] tracking table.
+ * Does not free the private; the caller still owns that (e.g. usrp_destroy).
+ * \param pvt Private whose table slot should be cleared.
  * \retval 1 if the entry was found and cleared.
  * \retval 0 if the private was not in the table.
  */
-static int usrp_channels_remove(struct usrp_pvt *pvt)
+static int usrp_channels_unregister(struct usrp_pvt *pvt)
 {
 	int i;
 	int found = 0;
@@ -388,7 +389,7 @@ static int usrp_hangup(struct ast_channel *ast)
 	if (p->dsp) {
 		ast_dsp_free(p->dsp);
 	}
-	if (!usrp_channels_remove(p)) {
+	if (!usrp_channels_unregister(p)) {
 		ast_log(LOG_WARNING, "Unable to delete usrp_channels[] entry %s\n", ast_channel_name(ast));
 	}
 	usrp_destroy(p);
@@ -823,7 +824,7 @@ static struct ast_channel *usrp_request(const char *type, struct ast_format_cap 
 	if (pvt) {
 		tmp = usrp_new(pvt, AST_STATE_DOWN, assignedids, requestor);
 		if (!tmp) {
-			usrp_channels_remove(pvt);
+			usrp_channels_unregister(pvt);
 			usrp_destroy(pvt);
 		}
 	}
