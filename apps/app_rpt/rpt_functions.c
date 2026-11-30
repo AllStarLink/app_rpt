@@ -81,7 +81,10 @@ int rpt_sendtext_cb(void *obj, void *arg, int flags)
 	char *str = arg;
 
 	/* Skip IAXRPT (0...) and phone-mode links; see distribute_to_all_links / #1356 */
-	if (link->name[0] == '0' || link->phonemode != RPT_PHONE_MODE_NONE) {
+	if (link->name[0] == '0') {
+		return 0;
+	}
+	if (link->phonemode != RPT_PHONE_MODE_NONE) {
 		return 0;
 	}
 	/* Rpt(node) without P/D/R/S can be WebRTC with phonemode NONE; keep text UTF-8 */
