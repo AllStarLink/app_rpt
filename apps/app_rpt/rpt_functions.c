@@ -14,6 +14,7 @@
 #include "asterisk/file.h"
 #include "asterisk/cli.h"
 #include "asterisk/pbx.h" /* functions */
+#include "asterisk/utf8.h"
 
 #include "app_rpt.h"
 #include "rpt_lock.h"
@@ -79,7 +80,15 @@ int rpt_sendtext_cb(void *obj, void *arg, int flags)
 	struct rpt_link *link = obj;
 	char *str = arg;
 
+	/* Skip IAXRPT (0...) and phone-mode links; see distribute_to_all_links / #1356 */
 	if (link->name[0] == '0') {
+		return 0;
+	}
+	if (link->phonemode != RPT_PHONE_MODE_NONE) {
+		return 0;
+	}
+	/* Rpt(node) without P/D/R/S can be WebRTC with phonemode NONE; keep text UTF-8 */
+	if (!ast_utf8_is_valid(str)) {
 		return 0;
 	}
 	if (link->chan) {

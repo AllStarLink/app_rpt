@@ -73,6 +73,7 @@
 #include "asterisk/app.h"
 #include "asterisk/dsp.h"
 #include "asterisk/format_cache.h"
+#include "asterisk/utf8.h"
 
 #define MAX_RXKEY_TIME 4
 #define KEEPALIVE_TIME 50 * 7
@@ -525,16 +526,22 @@ static struct ast_frame *usrp_xread(struct ast_channel *ast)
 			if (bufhdrp->type == USRP_TYPE_TEXT) {
 				if (datalen > 0) {
 					size_t textlen = strnlen(bufdata, datalen);
-					struct ast_frame wf = {
-						.frametype = AST_FRAME_TEXT,
-						.data.ptr = bufdata,
-						.datalen = textlen + 1,
-						.src = __PRETTY_FUNCTION__,
-					};
 
 					/* Ensure NUL-termination within the receive buffer */
 					bufdata[textlen] = '\0';
-					ast_queue_frame(ast, &wf);
+					/* Binary DMR metadata must not become AST_FRAME_TEXT (#1356) */
+					if (!ast_utf8_is_validn(bufdata, textlen)) {
+						ast_debug(3, "Channel %s: Dropping non-UTF-8 USRP text (%zu bytes)\n", ast_channel_name(ast), textlen);
+					} else {
+						struct ast_frame wf = {
+							.frametype = AST_FRAME_TEXT,
+							.data.ptr = bufdata,
+							.datalen = textlen + 1,
+							.src = __PRETTY_FUNCTION__,
+						};
+
+						ast_queue_frame(ast, &wf);
+					}
 				}
 			} else if (datalen == USRP_VOICE_FRAME_SIZE) {
 				qp = ast_malloc(sizeof(struct usrp_rxq));

@@ -287,6 +287,7 @@
 #include <termios.h>
 
 #include "asterisk/utils.h"
+#include "asterisk/utf8.h"
 #include "asterisk/lock.h"
 #include "asterisk/file.h"
 #include "asterisk/logger.h"
@@ -1801,23 +1802,36 @@ static int distribute_to_all_links(struct rpt *myrpt, struct rpt_link *mylink, c
 		return -1;
 	}
 
-	RPT_LIST_TRAVERSE(myrpt->links, l, l_it) {
-		if (l->name[0] == '0') {
-			continue;
+	/*
+	 * Phone mode is not required for WebRTC/PJSIP (Rpt(node) without P/D/R/S).
+	 * Drop non-UTF-8 text before any forward so browser WebSocket clients with
+	 * phonemode NONE cannot be disconnected by binary USRP metadata (#1356).
+	 */
+	if (wf->frametype == AST_FRAME_TEXT && wf->data.ptr) {
+		size_t textlen = wf->datalen ? strnlen(wf->data.ptr, wf->datalen) : strlen(wf->data.ptr);
+
+		if (!ast_utf8_is_validn(wf->data.ptr, textlen)) {
+			rpt_mutex_unlock(&myrpt->lock);
+			return 0;
 		}
+	}
+
+	RPT_LIST_TRAVERSE(myrpt->links, l, l_it) {
 		/* dont send back from where it came */
 		if (l == mylink || !strcmp(l->name, mylink->name)) {
 			continue;
 		}
 		if (!dest || !strcmp(l->name, dest)) {
-			/* send, but not to src */
-			if (strcmp(l->name, src)) {
-				if (l->chan) {
-					rpt_qwrite(l, wf);
-				}
+			/*
+			 * IAXRPT (0...) and phone-mode links do not take node-to-node text.
+			 * Still treat a matching dest as handled so callers do not fall back
+			 * to broadcast (#1358).
+			 */
+			if (l->name[0] != '0' && l->phonemode == RPT_PHONE_MODE_NONE && strcmp(l->name, src) && l->chan) {
+				rpt_qwrite(l, wf);
 			}
 			if (dest) {
-				/* if it is, send it and we're done */
+				/* destination found (written or excluded); stop searching */
 				ao2_ref(l, -1);
 				rpt_mutex_unlock(&myrpt->lock);
 				ao2_iterator_destroy(&l_it);
