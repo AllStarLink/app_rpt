@@ -1817,26 +1817,21 @@ static int distribute_to_all_links(struct rpt *myrpt, struct rpt_link *mylink, c
 	}
 
 	RPT_LIST_TRAVERSE(myrpt->links, l, l_it) {
-		if (l->name[0] == '0') {
-			continue;
-		}
-		/* Phone-mode links have no use for node-to-node text (M/K/D/telemetry). */
-		if (l->phonemode != RPT_PHONE_MODE_NONE) {
-			continue;
-		}
 		/* dont send back from where it came */
 		if (l == mylink || !strcmp(l->name, mylink->name)) {
 			continue;
 		}
 		if (!dest || !strcmp(l->name, dest)) {
-			/* send, but not to src */
-			if (strcmp(l->name, src)) {
-				if (l->chan) {
-					rpt_qwrite(l, wf);
-				}
+			/*
+			 * IAXRPT (0...) and phone-mode links do not take node-to-node text.
+			 * Still treat a matching dest as handled so callers do not fall back
+			 * to broadcast (#1358).
+			 */
+			if (l->name[0] != '0' && l->phonemode == RPT_PHONE_MODE_NONE && strcmp(l->name, src) && l->chan) {
+				rpt_qwrite(l, wf);
 			}
 			if (dest) {
-				/* if it is, send it and we're done */
+				/* destination found (written or excluded); stop searching */
 				ao2_ref(l, -1);
 				rpt_mutex_unlock(&myrpt->lock);
 				ao2_iterator_destroy(&l_it);
