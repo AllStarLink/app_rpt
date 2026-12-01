@@ -3460,6 +3460,7 @@ treataslocal:
 		} else {
 			/* The tail message was squashed */
 			myrpt->tmsgtimer = myrpt->p.tailsquashedtime;
+			myrpt->tmsg_from_squash = 1;
 		}
 	}
 

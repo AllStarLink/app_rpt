@@ -731,8 +731,8 @@ static void rpt_clamp_timers_after_reload(struct rpt *myrpt)
 	hangtime = myrpt->p.s[myrpt->p.sysstate_cur].alternatetail ? myrpt->p.althangtime : myrpt->p.hangtime;
 	rpt_clamp_countdown(&myrpt->tailtimer, hangtime);
 
-	/* tmsgtimer is loaded from either tailmessagetime or tailsquashedtime */
-	tmsg_ceiling = MAX(myrpt->p.tailmessagetime, myrpt->p.tailsquashedtime);
+	/* Clamp to the period that armed tmsgtimer (tail message vs squashed). */
+	tmsg_ceiling = myrpt->tmsg_from_squash ? myrpt->p.tailsquashedtime : myrpt->p.tailmessagetime;
 	rpt_clamp_countdown(&myrpt->tmsgtimer, tmsg_ceiling);
 
 	if (myrpt->p.idtime > 0) {
@@ -743,7 +743,25 @@ static void rpt_clamp_timers_after_reload(struct rpt *myrpt)
 
 	rpt_clamp_countdown(&myrpt->sleeptimer, myrpt->p.sleeptime);
 	rpt_clamp_countdown(&myrpt->parrottimer, myrpt->p.parrottime);
-	rpt_clamp_countdown(&myrpt->first_keyup_timer, myrpt->p.first_keyup_min_time);
+
+	/*
+	 * update_timers only completes a delayed key-up when it sees
+	 * first_keyup_timer go nonzero→zero. Reloading first_keyup_min_time to 0
+	 * would clear the countdown without that edge, so finish the key-up here
+	 * (same effect as rpt_keyed with delay cleared). Positive shortenings
+	 * still use the normal clamp.
+	 */
+	if (myrpt->first_keyup_timer > 0 && myrpt->p.first_keyup_min_time <= 0) {
+		myrpt->first_keyup_timer = 0;
+		if (!myrpt->keyed) {
+			myrpt->keyed = 1;
+			time(&myrpt->lastkeyedtime);
+			myrpt->keypost = RPT_KEYPOST_ACTIVE;
+			myrpt->first_keyup_inactivity_timer = myrpt->p.first_keyup_inactivity_time;
+		}
+	} else {
+		rpt_clamp_countdown(&myrpt->first_keyup_timer, myrpt->p.first_keyup_min_time);
+	}
 	rpt_clamp_countdown(&myrpt->first_keyup_inactivity_timer, myrpt->p.first_keyup_inactivity_time);
 
 	/*

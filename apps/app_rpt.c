@@ -5556,6 +5556,7 @@ static void *rpt(void *this)
 	myrpt->tailtimer = 0;
 	myrpt->totimer = myrpt->p.totime;
 	myrpt->tmsgtimer = myrpt->p.tailmessagetime;
+	myrpt->tmsg_from_squash = 0;
 	myrpt->idtimer = myrpt->p.politeid;
 	myrpt->elketimer = myrpt->p.elke;
 	myrpt->mustid = myrpt->tailid = 0;
@@ -6016,6 +6017,7 @@ static void *rpt(void *this)
 			} else if (myrpt->p.tailmessagetime && myrpt->tmsgtimer == 0) {
 				totx = 1;
 				myrpt->tmsgtimer = myrpt->p.tailmessagetime;
+				myrpt->tmsg_from_squash = 0;
 				rpt_mutex_unlock(&myrpt->lock);
 				rpt_telemetry(myrpt, TAILMSG, NULL);
 				rpt_mutex_lock(&myrpt->lock);

@@ -992,6 +992,7 @@ struct rpt {
 	rpt_bool remtxfreqok:1;
 	rpt_bool tounkeyed:1;
 	rpt_bool tonotify:1;
+	rpt_bool tmsg_from_squash:1;	 /*!< \brief tmsgtimer armed from tailsquashedtime (else tailmessagetime) */
 	unsigned int remrx_links;		 /* links with lastrx set */
 	unsigned int remrx_links_txable; /* lastrx links in MONITOR or TRANSCEIVE */
 	unsigned int voteremrx_links;	 /* voter links with lastrx set */
