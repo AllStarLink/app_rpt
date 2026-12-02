@@ -694,6 +694,107 @@ void rpt_free_config_vars(struct rpt *myrpt)
 	rpt_auth_free(myrpt);
 }
 
+/*!
+ * \brief Cap a countdown timer when config reloads to a shorter period.
+ * Count-up timers that compare against the new limit each tick need no clamp.
+ */
+static void rpt_clamp_countdown(int *timer, int new_limit)
+{
+	if (!timer) {
+		return;
+	}
+	/* Negative limits are not meaningful for countdowns; treat as disabled (0). */
+	if (new_limit < 0) {
+		new_limit = 0;
+	}
+	if (*timer > new_limit) {
+		*timer = new_limit;
+	}
+}
+
+/*!
+ * \brief After a config reload, shrink active countdown timers that still
+ * exceed the new configured period so a shorter value takes effect immediately.
+ * Called with myrpt->lock held.
+ */
+static void rpt_clamp_timers_after_reload(struct rpt *myrpt)
+{
+	int hangtime;
+	int tmsg_ceiling;
+
+	if (!myrpt) {
+		return;
+	}
+
+	rpt_clamp_countdown(&myrpt->totimer, myrpt->p.totime);
+
+	hangtime = myrpt->p.s[myrpt->p.sysstate_cur].alternatetail ? myrpt->p.althangtime : myrpt->p.hangtime;
+	rpt_clamp_countdown(&myrpt->tailtimer, hangtime);
+
+	/* Clamp to the period that armed tmsgtimer (tail message vs squashed). */
+	tmsg_ceiling = myrpt->tmsg_from_squash ? myrpt->p.tailsquashedtime : myrpt->p.tailmessagetime;
+	rpt_clamp_countdown(&myrpt->tmsgtimer, tmsg_ceiling);
+
+	if (myrpt->p.idtime > 0) {
+		rpt_clamp_countdown(&myrpt->idtimer, myrpt->p.idtime);
+	} else if (myrpt->p.idtime == 0) {
+		myrpt->idtimer = 0;
+	}
+
+	rpt_clamp_countdown(&myrpt->sleeptimer, myrpt->p.sleeptime);
+	rpt_clamp_countdown(&myrpt->parrottimer, myrpt->p.parrottime);
+
+	/*
+	 * update_timers only completes a delayed key-up when it sees
+	 * first_keyup_timer go nonzero→zero. Reloading first_keyup_min_time to 0
+	 * would clear the countdown without that edge, so finish the key-up here
+	 * (same effect as rpt_keyed with delay cleared). Positive shortenings
+	 * still use the normal clamp.
+	 */
+	if (myrpt->first_keyup_timer > 0 && myrpt->p.first_keyup_min_time <= 0) {
+		myrpt->first_keyup_timer = 0;
+		if (!myrpt->keyed) {
+			myrpt->keyed = 1;
+			time(&myrpt->lastkeyedtime);
+			myrpt->keypost = RPT_KEYPOST_ACTIVE;
+			myrpt->first_keyup_inactivity_timer = myrpt->p.first_keyup_inactivity_time;
+		}
+	} else {
+		rpt_clamp_countdown(&myrpt->first_keyup_timer, myrpt->p.first_keyup_min_time);
+	}
+	rpt_clamp_countdown(&myrpt->first_keyup_inactivity_timer, myrpt->p.first_keyup_inactivity_time);
+
+	/*
+	 * time_out_reset_unkey_interval_timer / remote_* arm from the configured
+	 * interval while timed out. Expiry with a positive interval and no remrx
+	 * clears the TOT (both countdowns at 0). Reloading the interval to 0 must
+	 * still zero any active countdowns so a rekey is not treated as "unkey too
+	 * short", and must complete that same !remrx TOT reset — the positive-interval
+	 * expiry path will not run once the config value is zero. Leave remrx
+	 * recovery alone (rekey / kerchunk as before).
+	 */
+	if (myrpt->p.time_out_reset_unkey_interval > 0) {
+		rpt_clamp_countdown(&myrpt->time_out_reset_unkey_interval_timer, myrpt->p.time_out_reset_unkey_interval);
+		rpt_clamp_countdown(&myrpt->remote_time_out_reset_unkey_interval_timer, myrpt->p.time_out_reset_unkey_interval);
+	} else {
+		int waiting = myrpt->time_out_reset_unkey_interval_timer || myrpt->remote_time_out_reset_unkey_interval_timer;
+
+		myrpt->time_out_reset_unkey_interval_timer = 0;
+		myrpt->remote_time_out_reset_unkey_interval_timer = 0;
+		if (waiting && !myrpt->totimer && myrpt->tounkeyed && !myrpt->remrx) {
+			myrpt->totimer = myrpt->p.totime;
+			myrpt->tounkeyed = 0;
+			myrpt->tonotify = 0;
+		}
+	}
+
+	if (myrpt->voxtostate) {
+		rpt_clamp_countdown(&myrpt->voxtotimer, myrpt->p.voxrecover_ms);
+	} else {
+		rpt_clamp_countdown(&myrpt->voxtotimer, myrpt->p.voxtimeout_ms);
+	}
+}
+
 void load_rpt_vars(int n, int init)
 {
 	const char *cat, *val;
@@ -1359,6 +1460,11 @@ void load_rpt_vars(int n, int init)
 		}
 		vp = vp->next;
 	}
+
+	if (!init) {
+		rpt_clamp_timers_after_reload(&rpt_vars[n]);
+	}
+
 	ast_mutex_unlock(&rpt_vars[n].lock);
 
 	rpt_auth_reload(&rpt_vars[n]);
