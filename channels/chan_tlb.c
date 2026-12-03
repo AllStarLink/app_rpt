@@ -384,7 +384,8 @@ static int TLB_queryoption(struct ast_channel *chan, int option, void *data, int
 static void send_audio_all_but_one(const void *nodep, const VISIT which, const int depth);
 static void send_audio_all(const void *nodep, const VISIT which, const int depth);
 static int find_delete(struct TLB_node *key);
-static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec);
+static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec,
+	struct ast_channel **answer_chan);
 static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxcodec);
 
 /*!
@@ -866,7 +867,7 @@ static int TLB_call(struct ast_channel *ast, const char *dest, int timeout)
 	ast_mutex_lock(&instp->lock);
 	ast_copy_string(instp->TLB_node_test.ip, strs[1], sizeof(instp->TLB_node_test.ip));
 	instp->TLB_node_test.port = strtoul(strs[2], NULL, 0);
-	if (do_new_call(instp, p, "OUTBOUND", "OUTBOUND", strs[3])) {
+	if (do_new_call(instp, p, "OUTBOUND", "OUTBOUND", strs[3], NULL)) {
 		ast_mutex_unlock(&instp->lock);
 		ast_free(str);
 		return -1;
@@ -1429,9 +1430,7 @@ static int find_delete(struct TLB_node *key)
 		found = 1;
 		tdelete(key, &TLB_node_list, compare_ip);
 		if (p) {
-			ast_mutex_lock(&p->lock);
 			p->hangup = 1;
-			ast_mutex_unlock(&p->lock);
 		}
 	}
 	return found;
@@ -2040,7 +2039,8 @@ static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxco
  * \retval 0 			if successful.
  * \retval -1			if memory allocation error.
  */
-static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec)
+static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec,
+	struct ast_channel **answer_chan)
 {
 	struct TLB_node *TLB_node_key = NULL;
 	struct ast_channel *chan = NULL;
@@ -2128,8 +2128,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 			return -1;
 		}
 		if (*found_key != TLB_node_key) {
-			ast_log(LOG_ERROR, "Duplicate TLB call = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
-				TLB_node_key->port & 0xffff);
+			ast_log(LOG_ERROR, "Duplicate TLB call = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
 			ast_free(TLB_node_key);
 			ast_mutex_unlock(&instp->lock);
 			return -1;
@@ -2155,7 +2154,9 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 					ast_mutex_unlock(&instp->lock);
 					return -1;
 				}
-				ast_channel_ref(chan);
+				if (answer_chan) {
+					*answer_chan = ast_channel_ref(chan);
+				}
 			} else {
 				TLB_node_key->p = p;
 				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
@@ -2167,18 +2168,6 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 		p->txcodec = i;
 	}
 	ast_mutex_unlock(&instp->lock);
-
-	/* ast_queue_frame() locks the channel. Do this after instp->lock (#1309). */
-	if (chan) {
-		struct ast_frame f = {
-			.frametype = AST_FRAME_CONTROL,
-			.subclass.integer = AST_CONTROL_ANSWER,
-			.src = __PRETTY_FUNCTION__,
-		};
-
-		ast_queue_frame(chan, &f);
-		ast_channel_unref(chan);
-	}
 	return 0;
 }
 
@@ -2206,6 +2195,7 @@ static void *TLB_reader(void *data)
 	struct rtcp_sdes_request items;
 	char call[128];
 	struct pollfd fds[2];
+	struct ast_channel *answer_chan = NULL;
 
 	ast_debug(1, "tlb: reader thread started on %s.\n", instp->name);
 	ast_mutex_lock(&instp->lock);
@@ -2218,6 +2208,17 @@ static void *TLB_reader(void *data)
 
 	while (run_forever) {
 		ast_mutex_unlock(&instp->lock);
+		if (answer_chan) {
+			struct ast_frame f = {
+				.frametype = AST_FRAME_CONTROL,
+				.subclass.integer = AST_CONTROL_ANSWER,
+				.src = __PRETTY_FUNCTION__,
+			};
+
+			ast_queue_frame(answer_chan, &f);
+			ast_channel_unref(answer_chan);
+			answer_chan = NULL;
+		}
 		/*
 		 * poll for activity
 		 */
@@ -2284,7 +2285,7 @@ static void *TLB_reader(void *data)
 								}
 							}
 							if (!i && __atomic_load_n(&accept_calls, __ATOMIC_ACQUIRE)) { /* if authorized */
-								i = do_new_call(instp, NULL, call, "UNKNOWN", NULL);
+								i = do_new_call(instp, NULL, call, "UNKNOWN", NULL, &answer_chan);
 								if (i < 0) {
 									i = 0;
 								}
