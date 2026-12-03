@@ -1009,6 +1009,9 @@ static int TLB_hangup(struct ast_channel *ast)
 		ast_log(LOG_WARNING, "Asked to hangup channel not connected\n");
 		return 0;
 	}
+	ast_mutex_lock(&p->lock);
+	p->owner = NULL;
+	ast_mutex_unlock(&p->lock);
 	TLB_destroy(p);
 	ast_channel_tech_pvt_set(ast, NULL);
 	ast_setstate(ast, AST_STATE_DOWN);
@@ -1420,10 +1423,16 @@ static int find_delete(struct TLB_node *key)
 
 	found_key = (struct TLB_node **) tfind(key, &TLB_node_list, compare_ip);
 	if (found_key) {
+		struct TLB_pvt *p = (*found_key)->p;
+
 		ast_debug(1, "...removing %s(%s)\n", (*found_key)->call, (*found_key)->ip);
 		found = 1;
-		(*found_key)->p->hangup = 1;
 		tdelete(key, &TLB_node_list, compare_ip);
+		if (p) {
+			ast_mutex_lock(&p->lock);
+			p->hangup = 1;
+			ast_mutex_unlock(&p->lock);
+		}
 	}
 	return found;
 }
@@ -1730,9 +1739,13 @@ static struct ast_channel *TLB_new(struct TLB_pvt *i, int state, unsigned int no
 	}
 	i->u = ast_module_user_add(tmp);
 	i->nodenum = nodenum;
+	i->owner = tmp;
 	if (state != AST_STATE_DOWN) {
 		if (ast_pbx_start(tmp)) {
 			ast_log(LOG_WARNING, "Unable to start PBX on %s\n", ast_channel_name(tmp));
+			ast_mutex_lock(&i->lock);
+			i->owner = NULL;
+			ast_mutex_unlock(&i->lock);
 			ast_hangup(tmp);
 		}
 	}
@@ -2030,7 +2043,7 @@ static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxco
 static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec)
 {
 	struct TLB_node *TLB_node_key = NULL;
-	struct ast_channel *chan;
+	struct ast_channel *chan = NULL;
 	struct ast_config *cfg = NULL;
 	struct ast_flags zeroflag = { 0 };
 	struct ast_variable *v;
@@ -2105,17 +2118,28 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 		}
 	}
 	ast_mutex_lock(&instp->lock);
-	if (tsearch(TLB_node_key, &TLB_node_list, compare_ip)) {
+	{
+		struct TLB_node **found_key = (struct TLB_node **) tsearch(TLB_node_key, &TLB_node_list, compare_ip);
+		if (!found_key) {
+			ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
+				TLB_node_key->port & 0xffff);
+			ast_free(TLB_node_key);
+			ast_mutex_unlock(&instp->lock);
+			return -1;
+		}
+		if (*found_key != TLB_node_key) {
+			ast_log(LOG_ERROR, "Duplicate TLB call = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
+				TLB_node_key->port & 0xffff);
+			ast_free(TLB_node_key);
+			ast_mutex_unlock(&instp->lock);
+			return -1;
+		}
+
 		ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
 		if (instp->confmode) {
 			TLB_node_key->p = instp->confp;
 		} else {
 			if (p == NULL) { /* if a new inbound call */
-				struct ast_frame f = {
-					.frametype = AST_FRAME_CONTROL,
-					.subclass.integer = AST_CONTROL_ANSWER,
-					.src = __PRETTY_FUNCTION__,
-				};
 				p = TLB_alloc((void *) instp->name);
 				if (!p) {
 					ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
@@ -2131,24 +2155,30 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 					ast_mutex_unlock(&instp->lock);
 					return -1;
 				}
-				ast_queue_frame(chan, &f);
+				ast_channel_ref(chan);
 			} else {
 				TLB_node_key->p = p;
 				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
 				TLB_node_key->p->port = instp->TLB_node_test.port;
 			}
 		}
-	} else {
-		ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
-			TLB_node_key->port & 0xffff);
-		ast_free(TLB_node_key);
-		ast_mutex_unlock(&instp->lock);
-		return -1;
 	}
 	if (mycodec[0]) {
 		p->txcodec = i;
 	}
 	ast_mutex_unlock(&instp->lock);
+
+	/* ast_queue_frame() locks the channel. Do this after instp->lock (#1309). */
+	if (chan) {
+		struct ast_frame f = {
+			.frametype = AST_FRAME_CONTROL,
+			.subclass.integer = AST_CONTROL_ANSWER,
+			.src = __PRETTY_FUNCTION__,
+		};
+
+		ast_queue_frame(chan, &f);
+		ast_channel_unref(chan);
+	}
 	return 0;
 }
 
