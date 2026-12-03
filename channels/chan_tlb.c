@@ -2421,6 +2421,16 @@ static void *TLB_reader(void *data)
 		}
 	}
 	ast_mutex_unlock(&instp->lock);
+	if (answer_chan) {
+		struct ast_frame f = {
+			.frametype = AST_FRAME_CONTROL,
+			.subclass.integer = AST_CONTROL_ANSWER,
+			.src = __PRETTY_FUNCTION__,
+		};
+
+		ast_queue_frame(answer_chan, &f);
+		ast_channel_unref(answer_chan);
+	}
 	ast_debug(1, "TLB read thread exited.\n");
 	return NULL;
 }
