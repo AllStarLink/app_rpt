@@ -47,6 +47,13 @@ int tlb_query_node_exists(const char *node);
  */
 int tlb_query_callsign(const char *node, char *callsign, int callsignlen);
 
+struct rpt_node_lookup_cache {
+	int dns_lookup_attempted;
+	int dns_lookup_result;
+	char node[MAXNODESTR];
+	char nodedata[MAXNODESTR];
+};
+
 /*!
  * \brief Node lookup function.  This function will take the nodelist that has been read into memory
  * and try to match the node number that was passed to it.  If it is found, the function requested will succeed.
@@ -60,6 +67,10 @@ int tlb_query_callsign(const char *node, char *callsign, int callsignlen);
  * \retval 0 			If successful
  */
 int node_lookup(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodedatalength, int wilds);
+
+/*! \brief Node lookup variant that shares DNS results across related lookups */
+int node_lookup_with_cache(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodedatalength, int wilds,
+	struct rpt_node_lookup_cache *cache);
 
 /*!
  * \brief Forward node lookup function.  This function will take the nodelist
