@@ -35,7 +35,8 @@ jobs:
         with:
           version: '19'
           lines-changed-only: true
-          format-review: true
+          format-review: false
+          no-lgtm: true
           style: 'file:./.dev/.clang-format'  # Use .clang-format config file
           tidy-checks: '-*' # Use .clang-tidy config file
           # only 'update' a single comment in a pull request thread.
