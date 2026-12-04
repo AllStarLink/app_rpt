@@ -25,11 +25,9 @@ properties:
     dependencies:
         - python: 'twisted'
         - python: 'starpy'
-        - asterisk: 'app_wait'
         - asterisk: 'app_dial'
         - asterisk: 'bridge_softmix'
         - asterisk: 'chan_tlb'
-        - asterisk: 'chan_local'
         - asterisk: 'codec_g726'
         - asterisk: 'codec_gsm'
         - asterisk: 'codec_ulaw'

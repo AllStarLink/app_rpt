@@ -47,6 +47,7 @@ class Peer:
         self.control.setblocking(False)
         self.control.bind((address, PEER_PORT + 1))
         self.active = inbound
+        self.disconnected = False
         self.announced = False
         self.last_heartbeat = 0
 
@@ -69,6 +70,7 @@ class MultipleCalls:
         self.live_channels = set()
         self.hungup = set()
         self.node_channels = {}
+        self.channel_nodes = {}
         self.poll_call = None
         self.verify_call = None
         self.disconnect_call = None
@@ -83,6 +85,7 @@ class MultipleCalls:
             return
 
         ami.registerEvent('Newchannel', self.new_channel)
+        ami.registerEvent('NewCallerid', self.new_callerid)
         ami.registerEvent('Hangup', self.hangup)
         try:
             for address, callsign, inbound, node in (
@@ -117,17 +120,51 @@ class MultipleCalls:
     def new_channel(self, ami, event):
         channel = event.get('channel', '')
         if channel.lower().startswith('tlb/'):
-            node = event.get('calleridnum') or event.get('CallerIDNum')
-            if node not in self.peer_by_node or node in self.node_channels:
-                self.fail('TLB channel %s has missing or duplicate node '
-                          'identity %s' % (channel, node))
-                return ami, event
             self.channels.add(channel)
             self.live_channels.add(channel)
-            self.node_channels[node] = channel
-            if len(self.channels) == EXPECTED_CALLS and self.verify_call is None:
-                self.verify_call = reactor.callLater(0.5, self.verify_calls)
+            node = event.get('calleridnum') or event.get('CallerIDNum')
+            if node and node != '<unknown>' and not self.map_channel_node(channel, node):
+                return ami, event
+            self.maybe_schedule_verification()
         return ami, event
+
+    def new_callerid(self, ami, event):
+        channel = event.get('channel', '')
+        if channel not in self.channels:
+            return ami, event
+
+        node = event.get('calleridnum') or event.get('CallerIDNum')
+        if not node or node == '<unknown>':
+            return ami, event
+        if not self.map_channel_node(channel, node):
+            return ami, event
+        self.maybe_schedule_verification()
+        return ami, event
+
+    def map_channel_node(self, channel, node):
+        if node not in self.peer_by_node:
+            self.fail('TLB channel %s has unexpected node identity %s' %
+                      (channel, node))
+            return False
+
+        mapped_node = self.channel_nodes.get(channel)
+        mapped_channel = self.node_channels.get(node)
+        if mapped_node == node and mapped_channel == channel:
+            return True
+        if mapped_node is not None or mapped_channel is not None:
+            self.fail('TLB channel %s has duplicate node identity %s' %
+                      (channel, node))
+            return False
+
+        self.channel_nodes[channel] = node
+        self.node_channels[node] = channel
+        return True
+
+    def maybe_schedule_verification(self):
+        if (len(self.channels) == EXPECTED_CALLS and
+                len(self.node_channels) == EXPECTED_CALLS and
+                self.verify_call is None):
+            self.verify_call = reactor.callLater(0.5, self.verify_calls)
 
     def hangup(self, ami, event):
         channel = event.get('channel', '')
@@ -168,11 +205,12 @@ class MultipleCalls:
                         packet, _ = peer.control.recvfrom(2048)
                     except BlockingIOError:
                         break
-                    if has_sdes(packet):
+                    if has_sdes(packet) and not peer.disconnected:
                         peer.announced = True
                         peer.active = True
 
-                if peer.active and now - peer.last_heartbeat >= 0.25:
+                if (peer.active and not peer.disconnected and
+                        now - peer.last_heartbeat >= 0.25):
                     peer.send_sdes()
                     peer.last_heartbeat = now
         except OSError as exc:
@@ -222,9 +260,10 @@ class MultipleCalls:
         node = EXPECTED_NODES[self.disconnect_index]
         peer = self.peer_by_node[node]
         self.pending_node = node
+        peer.disconnected = True
+        peer.active = False
         try:
             peer.send_bye()
-            peer.active = False
         except OSError as exc:
             self.fail('Could not disconnect TLB peer %s: %s' % (node, exc))
 
