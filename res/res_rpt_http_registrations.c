@@ -34,6 +34,7 @@
 #include "asterisk.h"
 
 #include <curl/curl.h>
+#include <limits.h>
 
 #include "asterisk/lock.h"
 #include "asterisk/file.h"
@@ -52,6 +53,9 @@
 			<configObject name="general">
 				<configOption name="register_interval" default="60">
 					<synopsis>Time in seconds between registration attempts</synopsis>
+				</configOption>
+				<configOption name="ca_file">
+					<synopsis>Optional PEM bundle used to verify registrar certificates</synopsis>
 				</configOption>
 			</configObject>
 			<configObject name="registrations">
@@ -86,6 +90,7 @@ struct http_registry {
 	AST_LIST_ENTRY(http_registry) entry;
 	int port;	 /*!< Port of server for registration */
 	int iaxport; /*!< Our IAX2 bindport */
+	char ca_file[PATH_MAX]; /*!< Optional custom CA bundle for HTTPS verification */
 	char hostname[];
 };
 
@@ -100,7 +105,8 @@ static size_t curl_write_string_callback(char *contents, size_t size, size_t nme
 	return ast_str_append(buffer, 0, "%.*s", (int) (size * nmemb), contents);
 }
 
-static struct ast_str *curl_post(const char *url, const char *header, const char *data)
+static struct ast_str *curl_post(const char *url, const char *header, const char *data,
+	const char *ca_file)
 {
 	CURL *curl;
 	CURLcode res;
@@ -133,6 +139,9 @@ static struct ast_str *curl_post(const char *url, const char *header, const char
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_errbuf);
+	if (!ast_strlen_zero(ca_file)) {
+		curl_easy_setopt(curl, CURLOPT_CAINFO, ca_file);
+	}
 
 	res = curl_easy_perform(curl);
 	if (res != CURLE_OK) {
@@ -233,7 +242,7 @@ static int http_register(struct http_registry *reg)
 	}
 
 	ast_debug(2, "Making request to %s with data '%s'\n", ast_str_buffer(url), data);
-	str = curl_post(ast_str_buffer(url), "Content-Type: application/json", data);
+	str = curl_post(ast_str_buffer(url), "Content-Type: application/json", data, reg->ca_file);
 	ast_json_free(data);
 	ast_free(url);
 
@@ -384,7 +393,8 @@ static int get_bindport(void)
 }
 
 /*! \brief Based on iax2_append_register from chan_iax2 */
-static int append_register(const char *hostname, const char *username, const char *secret, const char *porta)
+static int append_register(const char *hostname, const char *username, const char *secret,
+	const char *porta, const char *ca_file)
 {
 	struct http_registry *reg;
 	static int iaxport = 0;
@@ -406,6 +416,7 @@ static int append_register(const char *hostname, const char *username, const cha
 	if (secret) {
 		ast_copy_string(reg->secret, secret, sizeof(reg->secret));
 	}
+	ast_copy_string(reg->ca_file, ca_file ? ca_file : "", sizeof(reg->ca_file));
 
 	reg->refresh = 0;
 	reg->port = 0;
@@ -434,7 +445,7 @@ static int append_register(const char *hostname, const char *username, const cha
 }
 
 /*! \brief Based on chan_iax2's iax2_register */
-static int parse_register(const char *value, int lineno)
+static int parse_register(const char *value, int lineno, const char *ca_file)
 {
 	char copy[256];
 	char *username, *hostname, *secret;
@@ -464,7 +475,7 @@ static int parse_register(const char *value, int lineno)
 	}
 
 	ast_debug(1, "Loaded HTTP registration: %s\n", value);
-	return append_register(hostname, username, secret, porta);
+	return append_register(hostname, username, secret, porta, ca_file);
 }
 
 static void cleanup_registrations(void)
@@ -490,6 +501,7 @@ static int load_config(int reload)
 	struct ast_flags config_flags = { reload ? CONFIG_FLAG_FILEUNCHANGED : 0 };
 	struct ast_variable *var;
 	const char *varval;
+	const char *ca_file;
 
 	if (!(cfg = ast_config_load(CONFIG_FILE, config_flags))) {
 		ast_log(LOG_WARNING, "Config file %s not found, declining to load\n", CONFIG_FILE);
@@ -506,6 +518,7 @@ static int load_config(int reload)
 	register_interval = DEFAULT_REGISTER_INTERVAL;
 
 	/* general section */
+	ca_file = ast_variable_retrieve(cfg, "general", "ca_file");
 	if ((varval = ast_variable_retrieve(cfg, "general", "register_interval")) && !ast_strlen_zero(varval)) {
 		int tmp;
 		if (ast_str_to_int(varval, &tmp)) {
@@ -536,7 +549,7 @@ static int load_config(int reload)
 		var = ast_variable_browse(cfg, cat);
 		while (var) {
 			if (!strcasecmp(var->name, "register") && !ast_strlen_zero(var->value)) {
-				parse_register(var->value, var->lineno); /* iax.conf style register string */
+				parse_register(var->value, var->lineno, ca_file); /* iax.conf style register string */
 			} else {
 				ast_log(LOG_WARNING, "Unknown setting at line %d: '%s'\n", var->lineno, var->name);
 			}
