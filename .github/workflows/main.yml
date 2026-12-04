@@ -39,6 +39,22 @@ jobs:
           cd /
           /asl3-asterisk/build-asl3 -t source build install
 
+      - name: Install chan_tlb test
+        run: |
+          set -eu
+          cp -a /app_rpt/tests/channels/chan_tlb /usr/src/testsuite/tests/channels/
+          python3 - <<'PY'
+          from pathlib import Path
+
+          index = Path('/usr/src/testsuite/tests/channels/tests.yaml')
+          entry = "    - dir: 'chan_tlb'"
+          contents = index.read_text()
+          if entry not in contents.splitlines():
+              if not contents.endswith('\n'):
+                  contents += '\n'
+              index.write_text(contents + entry + '\n')
+          PY
+
       - name: Run tests
         run: |
           cd /usr/src/testsuite
