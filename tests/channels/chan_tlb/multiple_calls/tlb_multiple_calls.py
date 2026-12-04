@@ -9,6 +9,7 @@ LOGGER = logging.getLogger(__name__)
 ASTERISK_CONTROL = ('127.0.0.1', 44967)
 PEER_PORT = 50000
 EXPECTED_CALLS = 4
+EXPECTED_NODES = ('5001', '5002', '5003', '5004')
 
 
 def rtcp_sdes(callsign):
@@ -39,8 +40,9 @@ def has_sdes(packet):
 
 
 class Peer:
-    def __init__(self, address, callsign, inbound):
+    def __init__(self, address, callsign, inbound, node):
         self.callsign = callsign
+        self.node = node
         self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.control.setblocking(False)
         self.control.bind((address, PEER_PORT + 1))
@@ -62,10 +64,17 @@ class MultipleCalls:
     def __init__(self, module_config, test_object):
         self.test_object = test_object
         self.peers = []
+        self.peer_by_node = {}
         self.channels = set()
+        self.live_channels = set()
         self.hungup = set()
+        self.node_channels = {}
         self.poll_call = None
         self.verify_call = None
+        self.disconnect_call = None
+        self.disconnect_index = 0
+        self.pending_node = None
+        self.verified = False
         self.stopping = False
         test_object.register_ami_observer(self.ami_connect)
 
@@ -76,13 +85,14 @@ class MultipleCalls:
         ami.registerEvent('Newchannel', self.new_channel)
         ami.registerEvent('Hangup', self.hangup)
         try:
-            for address, callsign, inbound in (
-                    ('127.0.0.2', 'IN1', True),
-                    ('127.0.0.3', 'IN2', True),
-                    ('127.0.0.4', 'OUT1', False),
-                    ('127.0.0.5', 'OUT2', False)):
-                self.peers.append(
-                    Peer(address, callsign, inbound))
+            for address, callsign, inbound, node in (
+                    ('127.0.0.2', 'IN1', True, '5001'),
+                    ('127.0.0.3', 'IN2', True, '5002'),
+                    ('127.0.0.4', 'OUT1', False, '5003'),
+                    ('127.0.0.5', 'OUT2', False, '5004')):
+                peer = Peer(address, callsign, inbound, node)
+                self.peers.append(peer)
+                self.peer_by_node[node] = peer
             for peer in self.peers[:2]:
                 peer.send_sdes()
         except OSError as exc:
@@ -107,7 +117,14 @@ class MultipleCalls:
     def new_channel(self, ami, event):
         channel = event.get('channel', '')
         if channel.lower().startswith('tlb/'):
+            node = event.get('calleridnum') or event.get('CallerIDNum')
+            if node not in self.peer_by_node or node in self.node_channels:
+                self.fail('TLB channel %s has missing or duplicate node '
+                          'identity %s' % (channel, node))
+                return ami, event
             self.channels.add(channel)
+            self.live_channels.add(channel)
+            self.node_channels[node] = channel
             if len(self.channels) == EXPECTED_CALLS and self.verify_call is None:
                 self.verify_call = reactor.callLater(0.5, self.verify_calls)
         return ami, event
@@ -115,9 +132,27 @@ class MultipleCalls:
     def hangup(self, ami, event):
         channel = event.get('channel', '')
         if channel in self.channels:
+            if not self.verified:
+                self.fail('TLB channel %s hung up before all calls were '
+                          'verified live' % channel)
+                return ami, event
+            if self.pending_node is None or \
+                    self.node_channels.get(self.pending_node) != channel:
+                self.fail('Unexpected TLB channel %s hung up while waiting '
+                          'for node %s' % (channel, self.pending_node))
+                return ami, event
+            self.live_channels.discard(channel)
             self.hungup.add(channel)
-            if len(self.hungup) == EXPECTED_CALLS:
-                self.finish()
+            self.pending_node = None
+            self.disconnect_index += 1
+            if self.disconnect_index == EXPECTED_CALLS:
+                if len(self.hungup) == EXPECTED_CALLS and not self.live_channels:
+                    self.finish()
+                else:
+                    self.fail('TLB calls did not all disconnect cleanly')
+            else:
+                self.disconnect_call = reactor.callLater(
+                    0.5, self.disconnect_next)
         return ami, event
 
     def poll_peers(self):
@@ -149,19 +184,49 @@ class MultipleCalls:
     def verify_calls(self):
         self.verify_call = None
         outbound_announced = all(peer.announced for peer in self.peers[2:])
-        if len(self.channels) != EXPECTED_CALLS or not outbound_announced:
+        if (len(self.channels) != EXPECTED_CALLS or
+                len(self.live_channels) != EXPECTED_CALLS or
+                set(self.node_channels) != set(EXPECTED_NODES) or
+                not outbound_announced):
             self.fail('Expected four live TLB channels and two outbound '
-                      'connection requests; got %d channels, outbound '
-                      'requests seen: %s' %
-                      (len(self.channels), outbound_announced))
+                      'connection requests; got %d total channels, %d live '
+                      'channels, outbound requests seen: %s' %
+                      (len(self.channels), len(self.live_channels),
+                       outbound_announced))
             return
 
+        self.verified = True
+        self.disconnect_next()
+
+    def disconnect_next(self):
+        self.disconnect_call = None
+        if self.stopping:
+            return
+
+        remaining_nodes = EXPECTED_NODES[self.disconnect_index:]
+        expected_live = {
+            self.node_channels[node]
+            for node in remaining_nodes
+            if node in self.node_channels
+        }
+        if self.live_channels != expected_live:
+            self.fail('Unexpected live TLB channels before next disconnect: '
+                      '%s' % sorted(self.live_channels))
+            return
+
+        if self.disconnect_index >= EXPECTED_CALLS:
+            self.fail('All TLB peers were disconnected without completing '
+                      'the test')
+            return
+
+        node = EXPECTED_NODES[self.disconnect_index]
+        peer = self.peer_by_node[node]
+        self.pending_node = node
         try:
-            for peer in self.peers:
-                peer.send_bye()
-                peer.active = False
+            peer.send_bye()
+            peer.active = False
         except OSError as exc:
-            self.fail('Could not disconnect TLB loopback peers: %s' % exc)
+            self.fail('Could not disconnect TLB peer %s: %s' % (node, exc))
 
     def finish(self):
         if self.stopping:
@@ -185,5 +250,7 @@ class MultipleCalls:
             self.poll_call.cancel()
         if self.verify_call and self.verify_call.active():
             self.verify_call.cancel()
+        if self.disconnect_call and self.disconnect_call.active():
+            self.disconnect_call.cancel()
         for peer in self.peers:
             peer.close()
