@@ -1,4 +1,6 @@
 [general]
+; Optional absolute path to a PEM CA bundle for registrars using a private CA.
+;ca_file = /path/to/ca-bundle.pem
 
 [registrations]
 ;register => 1999:12345@register.allstarlink.org	; This must be changed to your node number, password
