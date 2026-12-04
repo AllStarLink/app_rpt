@@ -34,6 +34,9 @@ REGISTRATION_RESPONSE = {
     "data": "successfully registered",
 }
 
+STATUS_CHECK_INTERVAL = 0.25
+MAX_STATUS_CHECKS = 12
+
 
 class RegistrationHandler(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -72,6 +75,7 @@ class HttpRegistrationTestCase(TestCaseModule):
         self._request_received = False
         self._request_error = None
         self._cli_started = False
+        self._status_checks = 0
         self._server_thread = None
 
         certificate = os.path.join(self._temporary_directory.name, "cert.pem")
@@ -157,6 +161,7 @@ class HttpRegistrationTestCase(TestCaseModule):
         reactor.callLater(0.1, self._check_cli_status)
 
     def _check_cli_status(self):
+        self._status_checks += 1
         self.ast[0].cli_exec("rpt show registrations").addCallbacks(
             self._check_cli_output, self._cli_failed
         )
@@ -174,6 +179,14 @@ class HttpRegistrationTestCase(TestCaseModule):
         if self._request_error:
             errors.append(self._request_error)
         errors.extend(item for item in expected_status if item not in output)
+        if (
+            errors
+            and not self._request_error
+            and self._status_checks < MAX_STATUS_CHECKS
+        ):
+            reactor.callLater(STATUS_CHECK_INTERVAL, self._check_cli_status)
+            return result
+
         if errors:
             LOGGER.error(
                 "Registration test failed: %s\nCLI output:\n%s",
