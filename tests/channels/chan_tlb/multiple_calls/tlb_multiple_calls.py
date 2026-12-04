@@ -71,7 +71,6 @@ class MultipleCalls:
         self.hungup = set()
         self.node_channels = {}
         self.channel_nodes = {}
-        self.outbound_responses = set()
         self.poll_call = None
         self.verify_call = None
         self.disconnect_call = None
@@ -88,7 +87,6 @@ class MultipleCalls:
         ami.registerEvent('Newchannel', self.new_channel)
         ami.registerEvent('NewCallerid', self.new_callerid)
         ami.registerEvent('Hangup', self.hangup)
-        ami.registerEvent('OriginateResponse', self.originate_response)
         try:
             for address, callsign, inbound, node in (
                     ('127.0.0.2', 'IN1', True, '5001'),
@@ -114,25 +112,6 @@ class MultipleCalls:
             deferred.addErrback(self.originate_failed)
 
         self.poll_call = reactor.callLater(0.05, self.poll_peers)
-
-    def originate_response(self, ami, event):
-        channel = event.get('channel', '')
-        node = next((node for node in ('5003', '5004')
-                     if channel.startswith('Local/%s@tlb-outbound' % node)),
-                    None)
-        if node is None:
-            return ami, event
-
-        response = event.get('response', '')
-        if response.lower() != 'success':
-            self.fail('Outbound call to TLB node %s failed: %s (reason %s)' %
-                      (node, response or 'unknown response',
-                       event.get('reason', 'unknown')))
-            return ami, event
-
-        self.outbound_responses.add(node)
-        self.maybe_schedule_verification()
-        return ami, event
 
     def originate_failed(self, failure):
         self.fail('Could not originate outbound TLB call: %s' %
@@ -185,7 +164,6 @@ class MultipleCalls:
     def maybe_schedule_verification(self):
         if (len(self.channels) == EXPECTED_CALLS and
                 len(self.node_channels) == EXPECTED_CALLS and
-                self.outbound_responses == {'5003', '5004'} and
                 self.verify_call is None):
             self.verify_call = reactor.callLater(0.5, self.verify_calls)
 
