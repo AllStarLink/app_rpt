@@ -248,7 +248,7 @@ static int http_register(struct http_registry *reg)
 
 	if (str) {
 		const char *ipaddr;
-		char *data;
+		const char *data;
 		int port, refresh;
 		struct ast_json *json = ast_json_load_string(ast_str_buffer(str), NULL);
 		ast_debug(3, "Received response data: %s\n", ast_str_buffer(str));
@@ -257,10 +257,11 @@ static int http_register(struct http_registry *reg)
 			ipaddr = ast_json_object_string_get(json, "ipaddr");
 			port = ast_json_integer_get(ast_json_object_get(json, "port"));
 			refresh = ast_json_integer_get(ast_json_object_get(json, "refresh"));
-			data = ast_json_dump_string(ast_json_object_get(json, "data"));
-			ast_debug(2, "Response: ipaddr=%s, port=%d, refresh=%d, data=%s\n", ipaddr, port, refresh, data);
+			data = ast_json_object_string_get(json, "data");
+			ast_debug(2, "Response: ipaddr=%s, port=%d, refresh=%d, data=%s\n", ipaddr ? ipaddr : "<missing>", port, refresh,
+				data ? data : "<missing>");
 			ast_mutex_lock(&reg->status_lock);
-			if (data && strstr(data, "successfully registered")) {
+			if (ipaddr && data && strstr(data, "successfully registered")) {
 				ast_copy_string(reg->perceived, ipaddr, sizeof(reg->perceived));
 				reg->perceived_port = port;
 				reg->refresh = refresh;
@@ -269,9 +270,6 @@ static int http_register(struct http_registry *reg)
 				reg->registered = 0;
 			}
 			ast_mutex_unlock(&reg->status_lock);
-			if (data) {
-				ast_json_free(data);
-			}
 			ast_json_unref(json); /* Only free after done using */
 			return 0;
 		}
