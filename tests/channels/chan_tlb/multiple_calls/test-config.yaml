@@ -1,0 +1,37 @@
+testinfo:
+    summary: 'Handle multiple simultaneous inbound and outbound TLB calls'
+    description: |
+        'Starts two inbound TLB calls and two outbound TLB calls from distinct
+        loopback peers. Verifies that all four channels coexist, then verifies
+        that each call can be disconnected independently.'
+
+test-modules:
+    test-object:
+        config-section: test-object-config
+        typename: 'test_case.TestCaseModule'
+    add-test-to-search-path: True
+    modules:
+        -
+            typename: 'tlb_multiple_calls.MultipleCalls'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 30
+
+properties:
+    tags:
+        - channels
+        - chan_tlb
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_tlb'
+        - asterisk: 'codec_g726'
+        - asterisk: 'codec_gsm'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'format_g726'
+        - asterisk: 'format_gsm'
+        - asterisk: 'format_pcm'
+        - asterisk: 'pbx_config'
