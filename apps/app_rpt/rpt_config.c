@@ -483,8 +483,7 @@ static int node_lookup_bydns(const char *node, char *nodedata, size_t nodedatale
 	return 0;
 }
 
-static int node_lookup_bydns_cached(const char *node, char *nodedata, size_t nodedatalength,
-	struct rpt_node_lookup_cache *cache)
+static int node_lookup_bydns_cached(const char *node, char *nodedata, size_t nodedatalength, struct rpt_node_lookup_cache *cache)
 {
 	int result;
 

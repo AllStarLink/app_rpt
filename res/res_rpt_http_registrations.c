@@ -105,8 +105,7 @@ static size_t curl_write_string_callback(char *contents, size_t size, size_t nme
 	return ast_str_append(buffer, 0, "%.*s", (int) (size * nmemb), contents);
 }
 
-static struct ast_str *curl_post(const char *url, const char *header, const char *data,
-	const char *ca_file)
+static struct ast_str *curl_post(const char *url, const char *header, const char *data, const char *ca_file)
 {
 	CURL *curl;
 	CURLcode res;
@@ -393,8 +392,7 @@ static int get_bindport(void)
 }
 
 /*! \brief Based on iax2_append_register from chan_iax2 */
-static int append_register(const char *hostname, const char *username, const char *secret,
-	const char *porta, const char *ca_file)
+static int append_register(const char *hostname, const char *username, const char *secret, const char *porta, const char *ca_file)
 {
 	struct http_registry *reg;
 	static int iaxport = 0;
