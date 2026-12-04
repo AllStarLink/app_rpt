@@ -1,0 +1,11 @@
+diff --git a/tests/channels/tests.yaml b/tests/channels/tests.yaml
+index afd4016..0000000 100644
+--- a/tests/channels/tests.yaml
++++ b/tests/channels/tests.yaml
+@@ -2,5 +2,6 @@
+ tests:
+     - dir: 'iax2'
+     - dir: 'local'
+     - dir: 'websocket'
+     - dir: 'pjsip'
++    - dir: 'chan_tlb'
