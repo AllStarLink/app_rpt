@@ -1,0 +1,19 @@
+testinfo:
+    summary: 'Test single and multiple EchoLink calls and text messages'
+    description: |
+        Simulate two EchoLink peers and verify that one and then two outbound
+        calls can be established. Verify that Asterisk sends its connection
+        text to a peer and relays text messages in both directions between peers.
+
+properties:
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'chan_echolink'
+        - asterisk: 'app_sendtext'
+        - asterisk: 'codec_gsm'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_timing_timerfd'
+    tags:
+        - echolink
+        - channels

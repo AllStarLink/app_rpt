@@ -43,6 +43,7 @@ jobs:
         run: |
           cd /usr/src/testsuite
           ./runtests.py -t tests/apps/rpt
+          ./runtests.py -t tests/channels/echolink
 
 #  archlinux:
 #    runs-on: ubuntu-24.04
