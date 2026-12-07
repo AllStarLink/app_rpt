@@ -384,7 +384,6 @@ static int TLB_queryoption(struct ast_channel *chan, int option, void *data, int
 static void send_audio_all_but_one(const void *nodep, const VISIT which, const int depth);
 static void send_audio_all(const void *nodep, const VISIT which, const int depth);
 static int find_delete(struct TLB_node *key);
-static void TLB_queue_answer(struct TLB_pvt *p);
 static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec);
 static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxcodec);
 
@@ -794,31 +793,6 @@ static int compare_ip(const void *pa, const void *pb)
 	return strncmp(((struct TLB_node *) pa)->ip, ((struct TLB_node *) pb)->ip, TLB_IP_SIZE);
 }
 
-static void TLB_queue_answer(struct TLB_pvt *p)
-{
-	struct ast_channel *owner = NULL;
-	struct ast_frame answer = {
-		.frametype = AST_FRAME_CONTROL,
-		.subclass.integer = AST_CONTROL_ANSWER,
-		.src = __PRETTY_FUNCTION__,
-	};
-
-	ast_mutex_lock(&p->lock);
-	p->firstheard = 1;
-	if (!p->last_firstheard) {
-		p->last_firstheard = 1;
-		if (p->owner) {
-			owner = ast_channel_ref(p->owner);
-		}
-	}
-	ast_mutex_unlock(&p->lock);
-
-	if (owner) {
-		ast_queue_frame(owner, &answer);
-		ast_channel_unref(owner);
-	}
-}
-
 /*!
  * \brief TLB call.
  * \param ast			Pointer to Asterisk channel.
@@ -1035,9 +1009,6 @@ static int TLB_hangup(struct ast_channel *ast)
 		ast_log(LOG_WARNING, "Asked to hangup channel not connected\n");
 		return 0;
 	}
-	ast_mutex_lock(&p->lock);
-	p->owner = NULL;
-	ast_mutex_unlock(&p->lock);
 	TLB_destroy(p);
 	ast_channel_tech_pvt_set(ast, NULL);
 	ast_setstate(ast, AST_STATE_DOWN);
@@ -1446,25 +1417,13 @@ static int find_delete(struct TLB_node *key)
 {
 	int found = 0;
 	struct TLB_node **found_key = NULL;
-	struct ast_channel *owner = NULL;
-	struct TLB_pvt *p;
 
 	found_key = (struct TLB_node **) tfind(key, &TLB_node_list, compare_ip);
 	if (found_key) {
 		ast_debug(1, "...removing %s(%s)\n", (*found_key)->call, (*found_key)->ip);
 		found = 1;
-		p = (*found_key)->p;
-		ast_mutex_lock(&p->lock);
-		p->hangup = 1;
-		if (p->owner) {
-			owner = ast_channel_ref(p->owner);
-		}
-		ast_mutex_unlock(&p->lock);
+		(*found_key)->p->hangup = 1;
 		tdelete(key, &TLB_node_list, compare_ip);
-		if (owner) {
-			ast_softhangup(owner, AST_SOFTHANGUP_DEV);
-			ast_channel_unref(owner);
-		}
 	}
 	return found;
 }
@@ -1759,9 +1718,6 @@ static struct ast_channel *TLB_new(struct TLB_pvt *i, int state, unsigned int no
 		ast_channel_rings_set(tmp, 1);
 	}
 	ast_channel_tech_pvt_set(tmp, i);
-	ast_mutex_lock(&i->lock);
-	i->owner = tmp;
-	ast_mutex_unlock(&i->lock);
 	ast_channel_context_set(tmp, instp->context);
 	ast_channel_exten_set(tmp, instp->astnode);
 	ast_channel_language_set(tmp, "");
@@ -2273,11 +2229,7 @@ static void *TLB_reader(void *data)
 						found_key = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
 						if (found_key) {
 							(*found_key)->countdown = instp->rtcptimeout;
-							if (!strcmp((*found_key)->call, "OUTBOUND")) {
-								TLB_queue_answer((*found_key)->p);
-							} else {
-								(*found_key)->p->firstheard = 1;
-							}
+							(*found_key)->p->firstheard = 1;
 						} else {   /* otherwise its a new request */
 							i = 0; /* default authorized */
 							if (instp->ndenylist) {
