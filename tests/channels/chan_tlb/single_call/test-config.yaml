@@ -1,0 +1,29 @@
+testinfo:
+    summary: 'Handle a single inbound TLB call'
+    description: |
+        'Starts one inbound TLB call from a loopback peer, verifies the TLB
+        channel, then verifies that it disconnects cleanly.'
+
+test-modules:
+    test-object:
+        config-section: test-object-config
+        typename: 'test_case.TestCaseModule'
+    add-test-to-search-path: True
+    modules:
+        -
+            typename: 'tlb_single_call.SingleCall'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 30
+
+properties:
+    tags:
+        - channels
+        - chan_tlb
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'chan_tlb'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'pbx_config'

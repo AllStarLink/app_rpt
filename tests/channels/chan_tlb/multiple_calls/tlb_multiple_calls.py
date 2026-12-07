@@ -106,7 +106,7 @@ class MultipleCalls:
 
         for node in (5003, 5004):
             deferred = ami.originate(
-                channel='Local/%d@tlb-outbound' % node,
+                channel='TLB/%d/%d/1000' % (node, node),
                 application='Wait',
                 data='30',
                 timeout=30,
@@ -117,10 +117,8 @@ class MultipleCalls:
 
     def originate_response(self, ami, event):
         channel = event.get('channel', '')
-        node = next((node for node in ('5003', '5004')
-                     if channel.startswith('Local/%s@tlb-outbound' % node)),
-                    None)
-        if node is None:
+        node = self.channel_nodes.get(channel)
+        if node not in ('5003', '5004'):
             return ami, event
 
         response = event.get('response', '')
