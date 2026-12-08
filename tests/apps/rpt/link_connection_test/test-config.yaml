@@ -18,6 +18,10 @@ test-modules:
             config-section: ami-connect
             typename: 'pluggable_modules.EventActionModule'
         -
+            config-section: ami-rxonly-connect
+            typename: 'pluggable_modules.EventActionModule'
+
+        -
             config-section: ami-disconnect
             typename: 'pluggable_modules.EventActionModule'
         -
@@ -26,7 +30,7 @@ test-modules:
 
 test-object-config:
     connect-ami: True
-    reactor-timeout: 40
+    reactor-timeout: 60
     stop-after-scenarios: False
 
 timer-originator:
