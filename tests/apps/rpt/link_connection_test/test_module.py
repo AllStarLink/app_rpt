@@ -62,11 +62,11 @@ def _check_linked_transcieve_variables(test_object):
                 return False
     return True
 
-def _check_linked_recieve_variables(test_object):
+def __check_linked_receive_variables(test_object):
     asterisk = test_object.ast[0]
     expected_values = {
         "123": {"RPT_LINKS": "1,R456", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,456RU"},
-        "456": {"RPT_LINKS": "1,R123", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,123RU"},
+        "456": {"RPT_LINKS": "1,T123", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,123TU"},
     }
     for node, variables in expected_values.items():
         for variable, expected_value in variables.items():
