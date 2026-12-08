@@ -7070,17 +7070,23 @@ static int parse_caller(const char *b1, char *hisip, char *s)
 
 static int get_his_ip(struct ast_channel *chan, char *buf, size_t len)
 {
-	/* get his IP from IAX2 module */
+	buf[0] = '\0';
 #ifdef ALLOW_LOCAL_CHANNELS
 	/* set IP address if this is a local connection */
 	if (!strncmp(ast_channel_name(chan), "Local", 5)) {
-		strcpy(buf, "127.0.0.1");
-	} else {
-		pbx_substitute_variables_helper(chan, "${IAXPEER(CURRENTCHANNEL)}", buf, len - 1);
+		ast_copy_string(buf, "127.0.0.1", len);
+		return 0;
 	}
-#else
-	pbx_substitute_variables_helper(chan, "${IAXPEER(CURRENTCHANNEL)}", buf, len - 1);
 #endif
+	/*
+	 * IAXPEER(CURRENTCHANNEL) indexes iaxs[] without a lock or NULL check, so a
+	 * call torn down mid-connect (e.g. failed reconnect) SEGVs in chan_iax2.
+	 * CHANNEL(peerip) locks and checks the call first (same approach as
+	 * rpt_link_peer_ip / #1341).
+	 */
+	if (CHAN_TECH(chan, "IAX2") && ast_func_read(chan, "CHANNEL(peerip)", buf, len)) {
+		buf[0] = '\0';
+	}
 	if (ast_strlen_zero(buf)) {
 		ast_log(LOG_WARNING, "Link IP address cannot be determined\n");
 		return -1;
