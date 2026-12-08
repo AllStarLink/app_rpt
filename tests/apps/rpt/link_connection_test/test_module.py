@@ -7,7 +7,13 @@ LOGGER = logging.getLogger(__name__)
 def _check_unlinked_variables(test_object, stage):
     asterisk = test_object.ast[0]
     for node in ("123", "456"):
-        for variable in ("RPT_LINKS", "RPT_NUMLINKS", "RPT_NUMALINKS"):
+        # Test multiple variables existing and being set to 0.
+        for variable in ("RPT_LINKS", "RPT_NUMLINKS", 
+                         "RPT_NUMALINKS", 
+                         "RPT_RXKEYED", 
+                         "RPT_AUTOPATCHUP", 
+                         "RPT_ETXKEYED", 
+                         "RPT_TXKEYED"):
             result = asterisk.cli_exec_blocking(
                 "rpt show variables {}".format(node),
                 "{}=0".format(variable),
@@ -18,18 +24,18 @@ def _check_unlinked_variables(test_object, stage):
                     stage, node, variable, result,
                 )
                 return False
-
-        for variable in ("RPT_ALINKS",):
-            result = asterisk.cli_exec_blocking(
-                "rpt show variables {}".format(node),
-                "{}=".format(variable),
+        # Test empty variable - only ALINKS is expected to be empty when unlinked, so we check that it exists but is empty.
+        variable = "RPT_ALINKS"
+        result = asterisk.cli_exec_blocking(
+            "rpt show variables {}".format(node),
+            "{}=".format(variable),
+        )
+        if result:
+            LOGGER.error(
+                "%s: node %s did not report %s= (CLI result %d)",
+                stage, node, variable, result,
             )
-            if result:
-                LOGGER.error(
-                    "%s: node %s did not report %s= (CLI result %d)",
-                    stage, node, variable, result,
-                )
-                return False
+            return False
     return True
 
 
