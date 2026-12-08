@@ -41,7 +41,7 @@ def _check_unlinked_variables(test_object, stage):
     return True
 
 
-def _check_linked_variables(test_object):
+def _check_linked_transcieve_variables(test_object):
     asterisk = test_object.ast[0]
     expected_values = {
         "123": {"RPT_LINKS": "1,T456", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,456TU"},
@@ -62,6 +62,26 @@ def _check_linked_variables(test_object):
                 return False
     return True
 
+def _check_linked_recieve_variables(test_object):
+    asterisk = test_object.ast[0]
+    expected_values = {
+        "123": {"RPT_LINKS": "1,R456", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,456RU"},
+        "456": {"RPT_LINKS": "1,R123", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,123RU"},
+    }
+    for node, variables in expected_values.items():
+        for variable, expected_value in variables.items():
+            result = asterisk.cli_exec_blocking(
+                "rpt show variables {}".format(node),
+                "{}={}".format(variable, expected_value),
+            )
+            if result:
+                LOGGER.error(
+                    "during connection: node %s did not report %s=%s "
+                    "(CLI result %d)",
+                    node, variable, expected_value, result,
+                )
+                return False
+    return True
 
 def check_before_connection(test_object, triggered_by, source, extra):
     test_object.link_connection_before_ok = _check_unlinked_variables(
@@ -70,10 +90,13 @@ def check_before_connection(test_object, triggered_by, source, extra):
     return test_object.link_connection_before_ok
 
 
-def check_connected_variables(test_object, triggered_by, source, extra):
-    test_object.link_connection_during_ok = _check_linked_variables(test_object)
+def check_connected_transceive_variables(test_object, triggered_by, source, extra):
+    test_object.link_connection_during_ok = __check_linked_transcieve_variables(test_object)
     return test_object.link_connection_during_ok
 
+def check_connected_receive_variables(test_object, triggered_by, source, extra):
+    test_object.link_connection_during_ok = __check_linked_receive_variables(test_object)
+    return test_object.link_connection_during_ok
 
 def check_after_disconnect(test_object, triggered_by, source, extra):
     after_disconnect_ok = _check_unlinked_variables(
