@@ -22,6 +22,10 @@ test-modules:
             typename: 'pluggable_modules.EventActionModule'
         -
             config-section: ami-config-3
+            typename: 'pluggable_modules.EventActionModule'
+
+        -
+            config-section: ami-config-4
             typename: 'ami.AMIEventModule'
 
 test-object-config:
@@ -69,13 +73,22 @@ ami-config-2:
 # we haven't crashed, and we can stop the test after the connect/disconnect
 ami-config-3:
     -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'RPT_ALINKS'
+                    EventValue: '0'
+                count: 5
+        stop_test:
+
+ami-config-4:
+    -
         type: 'headermatch'
+        id: '0'
         conditions:
             match:
                 Event: 'RPT_ALINKS'
-                EventValue: '0'
-        count: 5
-        stop_test: True
+        count: '>1'
 
 properties:
     tags:
