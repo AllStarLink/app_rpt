@@ -90,3 +90,9 @@ properties:
         - asterisk: 'app_rpt'
         - asterisk: 'chan_iax2'
         - asterisk: 'pbx_config'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
+
