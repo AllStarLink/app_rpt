@@ -19,7 +19,7 @@ def _check_unlinked_variables(test_object, stage):
                 )
                 return False
 
-        for variable in ("RPT_ALINKS"):
+        for variable in ("RPT_ALINKS",):
             result = asterisk.cli_exec_blocking(
                 "rpt show variables {}".format(node),
                 "{}=".format(variable),
