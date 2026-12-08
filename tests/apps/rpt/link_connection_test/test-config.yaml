@@ -96,6 +96,7 @@ ami-stop:
                     Event: 'UserEvent'
                     UserEvent: 'TimerExpired'
                     TimerEvent: 'finished'
+            count: 1
         callback:
             module: 'test_module'
             method: 'check_after_disconnect'
