@@ -8,12 +8,14 @@ def _check_unlinked_variables(test_object, stage):
     asterisk = test_object.ast[0]
     for node in ("123", "456"):
         # Test multiple variables existing and being set to 0.
-        for variable in ("RPT_LINKS", "RPT_NUMLINKS", 
+        for variable in ("RPT_LINKS", 
+                         "RPT_NUMLINKS", 
                          "RPT_NUMALINKS", 
                          "RPT_RXKEYED", 
                          "RPT_AUTOPATCHUP", 
                          "RPT_ETXKEYED", 
                          "RPT_TXKEYED"):
+
             result = asterisk.cli_exec_blocking(
                 "rpt show variables {}".format(node),
                 "{}=0".format(variable),
