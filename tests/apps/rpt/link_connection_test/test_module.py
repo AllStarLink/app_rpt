@@ -7,7 +7,7 @@ LOGGER = logging.getLogger(__name__)
 def _check_unlinked_variables(test_object, stage):
     asterisk = test_object.ast[0]
     for node in ("123", "456"):
-        for variable in ("RPT_LINKS", "RPT_NUMLINKS", "RPT_NUMALINKS", "RPT_ALINKS"):
+        for variable in ("RPT_LINKS", "RPT_NUMLINKS", "RPT_NUMALINKS"):
             result = asterisk.cli_exec_blocking(
                 "rpt show variables {}".format(node),
                 "{}=0".format(variable),
@@ -18,14 +18,26 @@ def _check_unlinked_variables(test_object, stage):
                     stage, node, variable, result,
                 )
                 return False
+
+        for variable in ("RPT_ALINKS"):
+            result = asterisk.cli_exec_blocking(
+                "rpt show variables {}".format(node),
+                "{}=".format(variable),
+            )
+            if result:
+                LOGGER.error(
+                    "%s: node %s did not report %s= (CLI result %d)",
+                    stage, node, variable, result,
+                )
+                return False
     return True
 
 
 def _check_linked_variables(test_object):
     asterisk = test_object.ast[0]
     expected_values = {
-        "123": {"RPT_LINKS": "1,T456", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1"},
-        "456": {"RPT_LINKS": "1,T123", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1"},
+        "123": {"RPT_LINKS": "1,T456", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,456TU"},
+        "456": {"RPT_LINKS": "1,T123", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,123TU"},
     }
     for node, variables in expected_values.items():
         for variable, expected_value in variables.items():
