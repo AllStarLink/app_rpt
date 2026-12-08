@@ -83,27 +83,65 @@ def _check_linked_receive_variables(test_object):
                 return False
     return True
 
+
+def _record_check_result(test_object, result):
+    test_object.link_connection_checks_ok = (
+        getattr(test_object, "link_connection_checks_ok", True) and result
+    )
+    if not test_object.link_connection_checks_ok:
+        test_object.set_passed(False)
+    return test_object.link_connection_checks_ok
+
+
 def check_before_connection(test_object, triggered_by, source, extra):
+    test_object.link_connection_checks_ok = True
     test_object.link_connection_before_ok = _check_unlinked_variables(
         test_object, "before connection"
     )
-    return test_object.link_connection_before_ok
+    return _record_check_result(
+        test_object, test_object.link_connection_before_ok
+    )
 
 
-def check_connected_transceive_variables(test_object, triggered_by, source, extra):
-    test_object.link_connection_during_ok = _check_linked_transcieve_variables(test_object)
-    return test_object.link_connection_during_ok
+def check_connected_transcieve_variables(test_object, triggered_by, source, extra):
+    test_object.link_connection_transcieve_ok = (
+        _check_linked_transcieve_variables(test_object)
+    )
+    return _record_check_result(
+        test_object, test_object.link_connection_transcieve_ok
+    )
 
 def check_connected_receive_variables(test_object, triggered_by, source, extra):
-    test_object.link_connection_during_ok = _check_linked_receive_variables(test_object)
-    return test_object.link_connection_during_ok
+    test_object.link_connection_receive_ok = (
+        _check_linked_receive_variables(test_object)
+    )
+    return _record_check_result(
+        test_object, test_object.link_connection_receive_ok
+    )
 
 def check_after_disconnect(test_object, triggered_by, source, extra):
     after_disconnect_ok = _check_unlinked_variables(
         test_object, "after disconnect"
     )
-    return (
-        test_object.link_connection_before_ok
-        and test_object.link_connection_during_ok
-        and after_disconnect_ok
+    required_checks = {
+        "before connection": getattr(
+            test_object, "link_connection_before_ok", None
+        ),
+        "transceive connection": getattr(
+            test_object, "link_connection_transcieve_ok", None
+        ),
+        "receive connection": getattr(
+            test_object, "link_connection_receive_ok", None
+        ),
+    }
+    incomplete_checks = [
+        stage for stage, result in required_checks.items() if result is not True
+    ]
+    if incomplete_checks:
+        LOGGER.error(
+            "after disconnect: required variable checks missing or failed: %s",
+            ", ".join(incomplete_checks),
+        )
+    return _record_check_result(
+        test_object, after_disconnect_ok and not incomplete_checks
     )

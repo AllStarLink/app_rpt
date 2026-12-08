@@ -66,7 +66,7 @@ ami-rxonly-connect:
                     TimerEvent: 'postconnect'
         callback:
             module: 'test_module'
-            method: 'check_connected_transceive_variables'
+            method: 'check_connected_transcieve_variables'
         ami-actions:
             action:
                 Action: 'Command'
@@ -112,5 +112,9 @@ properties:
         - asterisk: 'app_userevent'
         - asterisk: 'app_originate'
         - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
         - asterisk: 'chan_iax2'
         - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
