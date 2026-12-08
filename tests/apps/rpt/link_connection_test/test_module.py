@@ -62,11 +62,11 @@ def _check_linked_transcieve_variables(test_object):
                 return False
     return True
 
-def __check_linked_receive_variables(test_object):
+def _check_linked_receive_variables(test_object):
     asterisk = test_object.ast[0]
     expected_values = {
-        "123": {"RPT_LINKS": "1,R456", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,456RU"},
-        "456": {"RPT_LINKS": "1,T123", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,123TU"},
+        "123": {"RPT_LINKS": "1,T456", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,456TU"},
+        "456": {"RPT_LINKS": "1,R123", "RPT_NUMLINKS": "1", "RPT_NUMALINKS": "1", "RPT_ALINKS": "1,123RU"},
     }
     for node, variables in expected_values.items():
         for variable, expected_value in variables.items():
@@ -91,11 +91,11 @@ def check_before_connection(test_object, triggered_by, source, extra):
 
 
 def check_connected_transceive_variables(test_object, triggered_by, source, extra):
-    test_object.link_connection_during_ok = __check_linked_transcieve_variables(test_object)
+    test_object.link_connection_during_ok = _check_linked_transcieve_variables(test_object)
     return test_object.link_connection_during_ok
 
 def check_connected_receive_variables(test_object, triggered_by, source, extra):
-    test_object.link_connection_during_ok = __check_linked_receive_variables(test_object)
+    test_object.link_connection_during_ok = _check_linked_receive_variables(test_object)
     return test_object.link_connection_during_ok
 
 def check_after_disconnect(test_object, triggered_by, source, extra):
