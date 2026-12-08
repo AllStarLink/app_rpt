@@ -52,7 +52,7 @@ ami-connect:
                 Action: 'Command'
                 Command: 'rpt cmd 456 ilink 13 123'
 
-ami-disconnect:
+ami-rxonly-connect:
     -
         ami-events:
             conditions:
@@ -62,7 +62,23 @@ ami-disconnect:
                     TimerEvent: 'postconnect'
         callback:
             module: 'test_module'
-            method: 'check_connected_variables'
+            method: 'check_connected_transceive_variables'
+        ami-actions:
+            action:
+                Action: 'Command'
+                Command: 'rpt cmd 456 ilink 12 123'
+
+ami-disconnect:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'UserEvent'
+                    UserEvent: 'TimerExpired'
+                    TimerEvent: 'postreconnect'
+        callback:
+            module: 'test_module'
+            method: 'check_connected_receive_variables'
         ami-actions:
             action:
                 Action: 'Command'
