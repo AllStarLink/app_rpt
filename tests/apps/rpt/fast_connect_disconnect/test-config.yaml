@@ -20,7 +20,6 @@ test-modules:
         -
             config-section: ami-config-3
             typename: 'pluggable_modules.EventActionModule'
-
         -
             config-section: ami-config-4
             typename: 'ami.AMIEventModule'
@@ -48,6 +47,7 @@ ami-config-1:
                     Event: 'UserEvent'
                     UserEvent: 'TimerExpired'
                     TimerEvent: nodestart
+            count: 1
         ami-actions:
             action:
                 Action: 'Command'
@@ -73,18 +73,19 @@ ami-config-3:
         ami-events:
             conditions:
                 match:
-                    Event: 'RPT_NUMALINKS'
-            count: '>3'
+                    Event: 'Hangup'
+                count: 10
         stop_test:
 
 ami-config-4:
+
     -
         type: 'headermatch'
         id: '0'
         conditions:
             match:
-                Event: 'RPT_NUMALINKS'
-        count: '>3'
+                Event: 'Hangup'
+        count: 12
 
 properties:
     tags:
