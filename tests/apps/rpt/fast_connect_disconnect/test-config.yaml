@@ -12,9 +12,6 @@ test-modules:
             config-section: timer-originator
             typename: 'pluggable_modules.Originator'
         -
-            config-section: hangup-monitor
-            typename: 'pluggable_modules.HangupMonitor'
-        -
             config-section: ami-config-1
             typename: 'pluggable_modules.EventActionModule'
         -
@@ -76,9 +73,8 @@ ami-config-3:
         ami-events:
             conditions:
                 match:
-                    Event: 'RPT_ALINKS'
-                    EventValue: '0'
-                count: 5
+                    Event: 'RPT_NUMALINKS'
+            count: '>3'
         stop_test:
 
 ami-config-4:
@@ -87,8 +83,8 @@ ami-config-4:
         id: '0'
         conditions:
             match:
-                Event: 'RPT_ALINKS'
-        count: '>1'
+                Event: 'RPT_NUMALINKS'
+        count: '>3'
 
 properties:
     tags:
