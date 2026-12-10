@@ -87,7 +87,7 @@ struct http_registry {
 	struct ast_dnsmgr_entry *dnsmgr; /*!< DNS refresh manager */
 	char perceived[80];
 	int perceived_port;
-	ast_mutex_t status_lock;
+	ast_mutex_t status_lock; /*!< Lock for protecting registration status values */
 	AST_LIST_ENTRY(http_registry) entry;
 	int port;	 /*!< Port of server for registration */
 	int iaxport; /*!< Our IAX2 bindport */

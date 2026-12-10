@@ -43,7 +43,6 @@ jobs:
           thread-comments: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'update' }}
           # only use step summary when event is triggered from a fork
           step-summary: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-
       - name: Fail fast?!
         if: steps.linter.outputs.checks-failed > 0
         run: exit 1      
