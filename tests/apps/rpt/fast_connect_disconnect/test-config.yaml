@@ -12,9 +12,6 @@ test-modules:
             config-section: timer-originator
             typename: 'pluggable_modules.Originator'
         -
-            config-section: hangup-monitor
-            typename: 'pluggable_modules.HangupMonitor'
-        -
             config-section: ami-config-1
             typename: 'pluggable_modules.EventActionModule'
         -
@@ -23,6 +20,9 @@ test-modules:
         -
             config-section: ami-config-3
             typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-config-4
+            typename: 'ami.AMIEventModule'
 
 test-object-config:
     connect-ami: True
@@ -47,6 +47,7 @@ ami-config-1:
                     Event: 'UserEvent'
                     UserEvent: 'TimerExpired'
                     TimerEvent: nodestart
+            count: 1
         ami-actions:
             action:
                 Action: 'Command'
@@ -72,10 +73,19 @@ ami-config-3:
         ami-events:
             conditions:
                 match:
-                    Event: 'RPT_ALINKS'
-                    EventValue: '0'
-                count: 5
+                    Event: 'Hangup'
+                count: 10
         stop_test:
+
+ami-config-4:
+
+    -
+        type: 'headermatch'
+        id: '0'
+        conditions:
+            match:
+                Event: 'Hangup'
+        count: 12
 
 properties:
     tags:
@@ -90,3 +100,9 @@ properties:
         - asterisk: 'app_rpt'
         - asterisk: 'chan_iax2'
         - asterisk: 'pbx_config'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
+
