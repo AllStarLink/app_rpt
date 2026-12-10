@@ -383,8 +383,9 @@ static int TLB_queryoption(struct ast_channel *chan, int option, void *data, int
 
 static void send_audio_all_but_one(const void *nodep, const VISIT which, const int depth);
 static void send_audio_all(const void *nodep, const VISIT which, const int depth);
-static int find_delete(struct TLB_node *key);
-static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec);
+static int find_delete(struct TLB_node *key, struct ast_channel **hangup_chan);
+static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec,
+	struct ast_channel **answer_chan);
 static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxcodec);
 
 /*!
@@ -866,7 +867,7 @@ static int TLB_call(struct ast_channel *ast, const char *dest, int timeout)
 	ast_mutex_lock(&instp->lock);
 	ast_copy_string(instp->TLB_node_test.ip, strs[1], sizeof(instp->TLB_node_test.ip));
 	instp->TLB_node_test.port = strtoul(strs[2], NULL, 0);
-	if (do_new_call(instp, p, "OUTBOUND", "OUTBOUND", strs[3])) {
+	if (do_new_call(instp, p, "OUTBOUND", "OUTBOUND", strs[3], NULL)) {
 		ast_mutex_unlock(&instp->lock);
 		ast_free(str);
 		return -1;
@@ -991,7 +992,8 @@ static int TLB_hangup(struct ast_channel *ast)
 		ast_mutex_lock(&instp->lock);
 		ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
 		instp->TLB_node_test.port = p->port;
-		find_delete(&instp->TLB_node_test);
+		find_delete(&instp->TLB_node_test, NULL);
+		p->owner = NULL;
 		ast_softhangup(ast, AST_SOFTHANGUP_DEV);
 		p->hangup = 0;
 		ast_mutex_unlock(&instp->lock);
@@ -1009,6 +1011,9 @@ static int TLB_hangup(struct ast_channel *ast)
 		ast_log(LOG_WARNING, "Asked to hangup channel not connected\n");
 		return 0;
 	}
+	ast_mutex_lock(&p->lock);
+	p->owner = NULL;
+	ast_mutex_unlock(&p->lock);
 	TLB_destroy(p);
 	ast_channel_tech_pvt_set(ast, NULL);
 	ast_setstate(ast, AST_STATE_DOWN);
@@ -1413,17 +1418,24 @@ static void free_node(void *nodep)
  * \retval 0			If node not found.
  * \retval 1			If node found.
  */
-static int find_delete(struct TLB_node *key)
+static int find_delete(struct TLB_node *key, struct ast_channel **hangup_chan)
 {
 	int found = 0;
 	struct TLB_node **found_key = NULL;
 
 	found_key = (struct TLB_node **) tfind(key, &TLB_node_list, compare_ip);
 	if (found_key) {
+		struct TLB_pvt *p = (*found_key)->p;
+
 		ast_debug(1, "...removing %s(%s)\n", (*found_key)->call, (*found_key)->ip);
 		found = 1;
-		(*found_key)->p->hangup = 1;
 		tdelete(key, &TLB_node_list, compare_ip);
+		if (p) {
+			p->hangup = 1;
+			if (hangup_chan && p->owner && !*hangup_chan) {
+				*hangup_chan = ast_channel_ref(p->owner);
+			}
+		}
 	}
 	return found;
 }
@@ -1651,26 +1663,34 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 	p->keepalive = KEEPALIVE_TIME;
 
 	/* TheLinkBox: send heartbeats and drop dead stations */
-	ast_mutex_lock(&instp->lock);
-	instp->TLB_node_test.ip[0] = '\0';
-	instp->TLB_node_test.port = 0;
-	twalk(TLB_node_list, send_heartbeat);
-	if (instp->TLB_node_test.ip[0] != '\0') {
-		if (find_delete(&instp->TLB_node_test)) {
-			bye_length = rtcp_make_bye(bye, sizeof(bye), "rtcp timeout");
-			sin.sin_family = AF_INET;
-			sin.sin_addr.s_addr = inet_addr(instp->TLB_node_test.ip);
-			sin.sin_port = htons(instp->TLB_node_test.port + 1);
-			for (i = 0; i < 20; i++) {
-				sendto(instp->ctrl_sock, bye, bye_length, 0, (struct sockaddr *) &sin, sizeof(sin));
-			}
-			ast_debug(1, "tlb: call=%s RTCP timeout, removing\n", instp->TLB_node_test.call);
-		}
+	{
+		struct ast_channel *hangup_chan = NULL;
+
+		ast_mutex_lock(&instp->lock);
 		instp->TLB_node_test.ip[0] = '\0';
 		instp->TLB_node_test.port = 0;
+		twalk(TLB_node_list, send_heartbeat);
+		if (instp->TLB_node_test.ip[0] != '\0') {
+			if (find_delete(&instp->TLB_node_test, &hangup_chan)) {
+				bye_length = rtcp_make_bye(bye, sizeof(bye), "rtcp timeout");
+				sin.sin_family = AF_INET;
+				sin.sin_addr.s_addr = inet_addr(instp->TLB_node_test.ip);
+				sin.sin_port = htons(instp->TLB_node_test.port + 1);
+				for (i = 0; i < 20; i++) {
+					sendto(instp->ctrl_sock, bye, bye_length, 0, (struct sockaddr *) &sin, sizeof(sin));
+				}
+				ast_debug(1, "tlb: call=%s RTCP timeout, removing\n", instp->TLB_node_test.call);
+			}
+			instp->TLB_node_test.ip[0] = '\0';
+			instp->TLB_node_test.port = 0;
+		}
+		ast_mutex_unlock(&instp->lock);
+		ast_mutex_unlock(&p->lock);
+		if (hangup_chan) {
+			ast_softhangup(hangup_chan, AST_SOFTHANGUP_DEV);
+			ast_channel_unref(hangup_chan);
+		}
 	}
-	ast_mutex_unlock(&instp->lock);
-	ast_mutex_unlock(&p->lock);
 	return 0;
 }
 
@@ -1730,9 +1750,13 @@ static struct ast_channel *TLB_new(struct TLB_pvt *i, int state, unsigned int no
 	}
 	i->u = ast_module_user_add(tmp);
 	i->nodenum = nodenum;
+	i->owner = tmp;
 	if (state != AST_STATE_DOWN) {
 		if (ast_pbx_start(tmp)) {
 			ast_log(LOG_WARNING, "Unable to start PBX on %s\n", ast_channel_name(tmp));
+			ast_mutex_lock(&i->lock);
+			i->owner = NULL;
+			ast_mutex_unlock(&i->lock);
 			ast_hangup(tmp);
 		}
 	}
@@ -2027,7 +2051,8 @@ static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxco
  * \retval 0 			if successful.
  * \retval -1			if memory allocation error.
  */
-static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec)
+static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec,
+	struct ast_channel **answer_chan)
 {
 	struct TLB_node *TLB_node_key = NULL;
 	struct ast_channel *chan;
@@ -2111,11 +2136,6 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 			TLB_node_key->p = instp->confp;
 		} else {
 			if (p == NULL) { /* if a new inbound call */
-				struct ast_frame f = {
-					.frametype = AST_FRAME_CONTROL,
-					.subclass.integer = AST_CONTROL_ANSWER,
-					.src = __PRETTY_FUNCTION__,
-				};
 				p = TLB_alloc((void *) instp->name);
 				if (!p) {
 					ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
@@ -2131,7 +2151,9 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 					ast_mutex_unlock(&instp->lock);
 					return -1;
 				}
-				ast_queue_frame(chan, &f);
+				if (answer_chan) {
+					*answer_chan = ast_channel_ref(chan);
+				}
 			} else {
 				TLB_node_key->p = p;
 				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
@@ -2150,6 +2172,29 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 	}
 	ast_mutex_unlock(&instp->lock);
 	return 0;
+}
+
+/*!
+ * \brief Flush pending channel answer and softhangup actions outside instance lock.
+ */
+static void tlb_flush_pending_channels(struct ast_channel **answer_chan, struct ast_channel **hangup_chan)
+{
+	if (*answer_chan) {
+		struct ast_frame f = {
+			.frametype = AST_FRAME_CONTROL,
+			.subclass.integer = AST_CONTROL_ANSWER,
+			.src = __PRETTY_FUNCTION__,
+		};
+
+		ast_queue_frame(*answer_chan, &f);
+		ast_channel_unref(*answer_chan);
+		*answer_chan = NULL;
+	}
+	if (*hangup_chan) {
+		ast_softhangup(*hangup_chan, AST_SOFTHANGUP_DEV);
+		ast_channel_unref(*hangup_chan);
+		*hangup_chan = NULL;
+	}
 }
 
 /*!
@@ -2176,6 +2221,8 @@ static void *TLB_reader(void *data)
 	struct rtcp_sdes_request items;
 	char call[128];
 	struct pollfd fds[2];
+	struct ast_channel *answer_chan = NULL;
+	struct ast_channel *hangup_chan = NULL;
 
 	ast_debug(1, "tlb: reader thread started on %s.\n", instp->name);
 	ast_mutex_lock(&instp->lock);
@@ -2188,6 +2235,7 @@ static void *TLB_reader(void *data)
 
 	while (run_forever) {
 		ast_mutex_unlock(&instp->lock);
+		tlb_flush_pending_channels(&answer_chan, &hangup_chan);
 		/*
 		 * poll for activity
 		 */
@@ -2228,8 +2276,18 @@ static void *TLB_reader(void *data)
 					if (call[0] != '\0') {
 						found_key = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
 						if (found_key) {
+							struct TLB_pvt *p = (*found_key)->p;
+
 							(*found_key)->countdown = instp->rtcptimeout;
-							(*found_key)->p->firstheard = 1;
+							if (p) {
+								if (!strcmp((*found_key)->call, "OUTBOUND") && !p->last_firstheard) {
+									p->last_firstheard = 1;
+									if (p->owner && !answer_chan) {
+										answer_chan = ast_channel_ref(p->owner);
+									}
+								}
+								p->firstheard = 1;
+							}
 						} else {   /* otherwise its a new request */
 							i = 0; /* default authorized */
 							if (instp->ndenylist) {
@@ -2254,7 +2312,7 @@ static void *TLB_reader(void *data)
 								}
 							}
 							if (!i && __atomic_load_n(&accept_calls, __ATOMIC_ACQUIRE)) { /* if authorized */
-								i = do_new_call(instp, NULL, call, "UNKNOWN", NULL);
+								i = do_new_call(instp, NULL, call, "UNKNOWN", NULL, &answer_chan);
 								if (i < 0) {
 									i = 0;
 								}
@@ -2273,7 +2331,7 @@ static void *TLB_reader(void *data)
 					}
 				} else {
 					if (is_rtcp_bye((unsigned char *) buf, recvlen)) {
-						if (find_delete(&instp->TLB_node_test)) {
+						if (find_delete(&instp->TLB_node_test, &hangup_chan)) {
 							ast_verb(4, "tlb: Disconnect from IP %s\n", instp->TLB_node_test.ip);
 						}
 					}
@@ -2390,6 +2448,7 @@ static void *TLB_reader(void *data)
 		}
 	}
 	ast_mutex_unlock(&instp->lock);
+	tlb_flush_pending_channels(&answer_chan, &hangup_chan);
 	ast_debug(1, "TLB read thread exited.\n");
 	return NULL;
 }

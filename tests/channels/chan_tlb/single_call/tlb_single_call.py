@@ -31,6 +31,7 @@ class SingleCall:
         self.channel = None
         self.poll_call = None
         self.verify_call = None
+        self.hangup_call = None
         self.verified = False
         self.stopping = False
         test_object.register_ami_observer(self.ami_connect)
@@ -84,10 +85,17 @@ class SingleCall:
             self.control.sendto(rtcp_bye(), ASTERISK_CONTROL)
         except OSError as exc:
             self.fail('Could not disconnect TLB peer: %s' % exc)
+            return
+        self.hangup_call = reactor.callLater(
+            5.0, self.fail,
+            'TLB channel %s did not hang up after RTCP BYE' % self.channel)
 
     def hangup(self, ami, event):
         if event.get('channel') != self.channel:
             return ami, event
+        if self.hangup_call and self.hangup_call.active():
+            self.hangup_call.cancel()
+        self.hangup_call = None
         if not self.verified:
             self.fail('TLB channel hung up before it was verified live')
             return ami, event
@@ -131,4 +139,6 @@ class SingleCall:
             self.poll_call.cancel()
         if self.verify_call and self.verify_call.active():
             self.verify_call.cancel()
+        if self.hangup_call and self.hangup_call.active():
+            self.hangup_call.cancel()
         self.control.close()
