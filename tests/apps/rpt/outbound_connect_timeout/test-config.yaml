@@ -1,0 +1,78 @@
+testinfo:
+    summary: 'Clean up an outbound IAX2 call that does not answer'
+    description: |
+        Start an ordinary outbound app_rpt link whose IAX2 destination accepts
+        the call but never answers. The outbound IAX2 channel must hang up after
+        MAXCONNECTTIME instead of remaining stuck in Connecting.
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'outbound_connect_timeout.OutboundConnectTimeoutTest'
+    modules:
+        -
+            config-section: timer-originator
+            typename: 'pluggable_modules.Originator'
+        -
+            config-section: start-link
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: timeout-hangup
+            typename: 'pluggable_modules.EventActionModule'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 12
+    stop-after-scenarios: False
+
+timer-originator:
+    channel: 'Local/s@wait'
+    context: 'timer'
+    exten: 'start'
+    priority: '1'
+    trigger: 'ami_connect'
+
+start-link:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'UserEvent'
+                    UserEvent: 'TimerExpired'
+                    TimerEvent: start
+            count: 1
+        ami-actions:
+            action:
+                Action: 'Command'
+                Command: 'rpt cmd 456 ilink 13 123'
+
+timeout-hangup:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'Hangup'
+                    Channel: 'IAX2/.*'
+            count: 2
+        stop_test:
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_rpt'
+        - asterisk: 'app_userevent'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'func_callerid'
+        - asterisk: 'func_channel'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
