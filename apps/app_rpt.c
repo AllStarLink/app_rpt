@@ -3735,8 +3735,7 @@ static inline int periodic_process_link(struct rpt *myrpt, struct rpt_link *l, c
 		 * the hangup normally, retaining its retry/intentional-disconnect
 		 * semantics. Never rearm a retry timer while the channel is absent.
 		 */
-		if (l->chan && l->elaptime > MAXCONNECTTIME &&
-		    l->disced == RPT_LINK_DISCONNECT_NONE) {
+		if (l->chan && l->elaptime > MAXCONNECTTIME && l->disced == RPT_LINK_DISCONNECT_NONE) {
 			ast_channel_lock(l->chan);
 			if (ast_channel_state(l->chan) != AST_STATE_UP && !ast_check_hangup_locked(l->chan)) {
 				ast_softhangup_nolock(l->chan, AST_SOFTHANGUP_DEV);
