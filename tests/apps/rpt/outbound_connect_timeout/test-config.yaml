@@ -45,7 +45,7 @@ start-link:
         ami-actions:
             action:
                 Action: 'Command'
-                Command: 'rpt cmd 456 ilink 13 123'
+                Command: 'rpt cmd 456 ilink 3 123'
 
 timeout-hangup:
     -
