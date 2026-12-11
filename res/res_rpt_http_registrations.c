@@ -124,14 +124,14 @@ static int register_interval;
 
 struct http_registry {
 	struct http_registry_req *req;	 /*!< http_registry_req we belong to; NULL if not configured */
-	char registered;				         /*!< Registered==1 */
-	char started;					           /*!< address resolved or DNS manager initialized */
-  ast_mutex_t status_lock;         /*!< Lock for protecting registration status values */
+	char registered;				 /*!< Registered==1 */
+	char started;					 /*!< address resolved or DNS manager initialized */
+  ast_mutex_t status_lock;           /*!< Lock for protecting registration status values */
 	struct ast_dnsmgr_entry *dnsmgr; /*!< DNS refresh manager */
-	struct ast_sockaddr addr;		     /*!< Who we connect to for registration purposes */
-	int family;						           /*!< family filter used to initialize the address lookup */
-	int refresh;					           /*!< How often to refresh */
-	struct ast_sockaddr us;			     /*!< Who the server thinks we are */
+	struct ast_sockaddr addr;		 /*!< Who we connect to for registration purposes */
+	int family;						 /*!< family filter used to initialize the address lookup */
+	int refresh;					 /*!< How often to refresh */
+	struct ast_sockaddr us;			 /*!< Who the server thinks we are */
 };
 
 struct http_registry_req {
@@ -504,8 +504,8 @@ static int http_register(struct http_registry *reg)
 			port = ast_json_integer_get(ast_json_object_get(json, "port"));
 			refresh = ast_json_integer_get(ast_json_object_get(json, "refresh"));
 			data = ast_json_dump_string(ast_json_object_get(json, "data"));
-			ast_debug(2, "Response: ipaddr=%s, port=%d, refresh=%d, data=%s\n", ipaddr ? ipaddr : "<missing>", port, refresh,
-                data ? data : "<missing>");
+			ast_debug(2, "Response: ipaddr=%s, port=%d, refresh=%d, data=%s\n", 
+				ipaddr ? ipaddr : "<missing>", port, refresh, data ? data : "<missing>");
 			if (data && strstr(data, "successfully registered") && !ast_strlen_zero(ipaddr) && ast_sockaddr_parse(&us, ipaddr, 0)) {
 				struct ast_sockaddr mapped = { 0 };
 
