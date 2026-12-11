@@ -1333,6 +1333,7 @@ static int rpt_do_showvars(int fd, int argc, const char *const *argv)
 static int rpt_do_lookup(int fd, int argc, const char *const *argv)
 {
 	struct rpt *myrpt;
+	struct rpt_node_lookup_cache cache = { 0 };
 	char tmp[300] = "";
 	int i;
 	int nrpts = rpt_num_rpts();
@@ -1343,7 +1344,8 @@ static int rpt_do_lookup(int fd, int argc, const char *const *argv)
 
 	for (i = 0; i < nrpts; i++) {
 		myrpt = &rpt_vars[i];
-		node_lookup(myrpt, (char *) argv[2], tmp, sizeof(tmp) - 1, 1);
+		tmp[0] = '\0';
+		node_lookup_with_cache(myrpt, (char *) argv[2], tmp, sizeof(tmp) - 1, 1, &cache);
 		if (strlen(tmp)) {
 			ast_cli(fd, "Node: %-10.10s Data: %s\n", myrpt->name, tmp);
 		}

@@ -34,6 +34,7 @@
 #include "asterisk.h"
 
 #include <curl/curl.h>
+#include <limits.h>
 
 #include "asterisk/lock.h"
 #include "asterisk/file.h"
@@ -54,6 +55,8 @@
 				<configOption name="register_interval" default="60">
 					<synopsis>Time in seconds between registration attempts</synopsis>
 				</configOption>
+				<configOption name="ca_file">
+					<synopsis>Optional PEM bundle used to verify registrar certificates</synopsis>
 				<configOption name="register_dual_stack" default="no">
 					<synopsis>
 						Register IPv4 *and* IPv6 address.
@@ -123,11 +126,13 @@ struct http_registry {
 	struct http_registry_req *req;	 /*!< http_registry_req we belong to; NULL if not configured */
 	char registered;				 /*!< Registered==1 */
 	char started;					 /*!< address resolved or DNS manager initialized */
+	ast_mutex_t status_lock;		 /*!< Lock for protecting registration status values */
 	struct ast_dnsmgr_entry *dnsmgr; /*!< DNS refresh manager */
 	struct ast_sockaddr addr;		 /*!< Who we connect to for registration purposes */
 	int family;						 /*!< family filter used to initialize the address lookup */
 	int refresh;					 /*!< How often to refresh */
 	struct ast_sockaddr us;			 /*!< Who the server thinks we are */
+	char ca_file[PATH_MAX];			 /*!< Optional custom CA bundle for HTTPS verification */
 };
 
 struct http_registry_req {
@@ -335,7 +340,7 @@ static size_t curl_write_string_callback(char *contents, size_t size, size_t nme
 	return ast_str_append(buffer, 0, "%.*s", (int) (size * nmemb), contents);
 }
 
-static struct ast_str *curl_post(struct http_registry *reg, const char *url, const char *header, const char *data)
+static struct ast_str *curl_post(struct http_registry *reg, const char *url, const char *header, const char *data, const char *ca_file)
 {
 	CURL *curl;
 	CURLcode res;
@@ -369,6 +374,9 @@ static struct ast_str *curl_post(struct http_registry *reg, const char *url, con
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_errbuf);
+	if (!ast_strlen_zero(ca_file)) {
+		curl_easy_setopt(curl, CURLOPT_CAINFO, ca_file);
+	}
 	ast_mutex_lock(&registry_state_lock);
 	curl_ipresolve = ast_sockaddr_ipv4(&reg->addr) ? (long) CURL_IPRESOLVE_V4 : (long) CURL_IPRESOLVE_V6;
 	ast_mutex_unlock(&registry_state_lock);
@@ -478,12 +486,12 @@ static int http_register(struct http_registry *reg)
 	}
 
 	ast_debug(2, "Making request to %s with data '%s'\n", ast_str_buffer(url), data);
-	str = curl_post(reg, ast_str_buffer(url), "Content-Type: application/json", data);
+	str = curl_post(reg, ast_str_buffer(url), "Content-Type: application/json", data, reg->ca_file);
 	ast_json_free(data);
 	ast_free(url);
 
 	if (str) {
-		char *data;
+		const char *data;
 		struct ast_json *json;
 
 		ast_debug(3, "Received response data: %s\n", ast_str_buffer(str));
@@ -497,7 +505,8 @@ static int http_register(struct http_registry *reg)
 			port = ast_json_integer_get(ast_json_object_get(json, "port"));
 			refresh = ast_json_integer_get(ast_json_object_get(json, "refresh"));
 			data = ast_json_dump_string(ast_json_object_get(json, "data"));
-			ast_debug(2, "Response: ipaddr=%s, port=%d, refresh=%d, data=%s\n", ipaddr, port, refresh, data);
+			ast_debug(2, "Response: ipaddr=%s, port=%d, refresh=%d, data=%s\n", ipaddr ? ipaddr : "<missing>", port, refresh,
+				data ? data : "<missing>");
 			if (data && strstr(data, "successfully registered") && !ast_strlen_zero(ipaddr) && ast_sockaddr_parse(&us, ipaddr, 0)) {
 				struct ast_sockaddr mapped = { 0 };
 
@@ -508,9 +517,7 @@ static int http_register(struct http_registry *reg)
 				ast_sockaddr_set_port(&us, port);
 				registered = 1;
 			}
-			if (data) {
-				ast_json_free(data);
-			}
+			ast_mutex_unlock(&reg->status_lock);
 			ast_json_unref(json); /* Only free after done using */
 		}
 	}
@@ -824,7 +831,7 @@ static int http_append_register_one(struct http_registry_req *req, struct http_r
 }
 
 /*! \brief Based on iax2_append_register from chan_iax2 */
-static int http_append_register(const char *hostname, const char *username, const char *secret, const char *porta)
+static int http_append_register(const char *hostname, const char *username, const char *secret, const char *porta, const char *ca_file)
 {
 	struct http_registry_req *req;
 	struct ast_sockaddr server = { 0 };
@@ -855,10 +862,12 @@ static int http_append_register(const char *hostname, const char *username, cons
 	} else {
 		ast_copy_string(req->hostname, hostname, sizeof(req->hostname));
 	}
+	ast_mutex_init(&reg->status_lock);
 
 	if (secret) {
 		ast_copy_string(req->secret, secret, sizeof(req->secret));
 	}
+	ast_copy_string(reg->ca_file, ca_file ? ca_file : "", sizeof(reg->ca_file));
 
 	if (porta) {
 		ast_str_to_int(porta, &req->hostport);
@@ -901,7 +910,7 @@ static int http_append_register(const char *hostname, const char *username, cons
 }
 
 /*! \brief Based on chan_iax2's iax2_register */
-static int parse_register(const char *value, int lineno)
+static int parse_register(const char *value, int lineno, const char *ca_file)
 {
 	char copy[256];
 	char *username, *hostname, *secret;
@@ -937,7 +946,7 @@ static int parse_register(const char *value, int lineno)
 	}
 
 	ast_debug(1, "Loaded HTTP registration: %s\n", value);
-	return http_append_register(hostname, username, secret, porta);
+	return http_append_register(hostname, username, secret, porta, ca_file);
 }
 
 static void cleanup_registrations(void)
@@ -958,7 +967,8 @@ static void cleanup_registrations(void)
 				ast_dnsmgr_release(req->reg2.dnsmgr);
 			}
 		}
-		ast_free(req);
+		ast_mutex_destroy(&reg->status_lock);
+		ast_free(reg);
 	}
 	AST_LIST_TRAVERSE_SAFE_END;
 	AST_RWLIST_UNLOCK(&registrations);
@@ -971,6 +981,7 @@ static int load_config(int reload)
 	struct ast_flags config_flags = { reload ? CONFIG_FLAG_FILEUNCHANGED : 0 };
 	struct ast_variable *var;
 	const char *varval;
+	const char *ca_file;
 
 	if (!(cfg = ast_config_load(CONFIG_FILE, config_flags))) {
 		ast_log(LOG_WARNING, "Config file %s not found, declining to load\n", CONFIG_FILE);
@@ -987,6 +998,7 @@ static int load_config(int reload)
 	register_interval = DEFAULT_REGISTER_INTERVAL;
 
 	/* general section */
+	ca_file = ast_variable_retrieve(cfg, "general", "ca_file");
 	if ((varval = ast_variable_retrieve(cfg, "general", "register_interval")) && !ast_strlen_zero(varval)) {
 		int tmp;
 		if (ast_str_to_int(varval, &tmp)) {
@@ -1028,7 +1040,7 @@ static int load_config(int reload)
 		var = ast_variable_browse(cfg, cat);
 		while (var) {
 			if (!strcasecmp(var->name, "register") && !ast_strlen_zero(var->value)) {
-				parse_register(var->value, var->lineno); /* iax.conf style register string */
+				parse_register(var->value, var->lineno, ca_file); /* iax.conf style register string */
 			} else if (!strcasecmp(var->name, "register_dual_stack") && !ast_strlen_zero(var->value)) {
 				if (ast_true(var->value)) {
 					register_dual_stack = 1;

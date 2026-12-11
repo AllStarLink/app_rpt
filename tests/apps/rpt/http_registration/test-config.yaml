@@ -1,0 +1,25 @@
+testinfo:
+    summary: 'Test RPT HTTP registration'
+    description: |
+        'Verify the registration request payload and successful status update
+        using a local HTTPS registrar.'
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'http_registration_test.HttpRegistrationTestCase'
+
+test-object-config:
+    reactor-timeout: 20
+
+properties:
+    tags:
+        - rpt
+        - res
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - app: 'openssl'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_rpt_http_registrations'

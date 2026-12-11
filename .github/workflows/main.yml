@@ -42,7 +42,7 @@ jobs:
       - name: Run tests
         run: |
           cd /usr/src/testsuite
-          ./runtests.py -t tests/apps/rpt
+          PYTHONPATH=/tmp/asl3-python-deps ./runtests.py -t tests/apps/rpt
 
 #  archlinux:
 #    runs-on: ubuntu-24.04
