@@ -1,0 +1,121 @@
+testinfo:
+    summary: 'Test link connection and link variables'
+    description: |
+        'Check RPT_LINKS and RPT_NUMLINKS with rpt show variables before
+        connecting and after disconnecting. Verify the connected values on both
+        nodes and hold the connection through a scheduled link-list text update.'
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'test_case.TestCaseModule'
+    modules:
+        -
+            config-section: timer-originator
+            typename: 'pluggable_modules.Originator'
+        -
+            config-section: ami-connect
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-rxonly-connect
+            typename: 'pluggable_modules.EventActionModule'
+
+        -
+            config-section: ami-disconnect
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-stop
+            typename: 'pluggable_modules.EventActionModule'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 60
+    stop-after-scenarios: False
+
+timer-originator:
+    channel: 'Local/s@wait'
+    context: 'timer'
+    exten: 'ilink'
+    priority: '1'
+    trigger: 'ami_connect'
+
+ami-connect:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'UserEvent'
+                    UserEvent: 'TimerExpired'
+                    TimerEvent: 'nodestart'
+        callback:
+            module: 'test_module'
+            method: 'check_before_connection'
+        ami-actions:
+            action:
+                Action: 'Command'
+                Command: 'rpt cmd 456 ilink 13 123'
+
+ami-rxonly-connect:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'UserEvent'
+                    UserEvent: 'TimerExpired'
+                    TimerEvent: 'postconnect'
+        callback:
+            module: 'test_module'
+            method: 'check_connected_transcieve_variables'
+        ami-actions:
+            action:
+                Action: 'Command'
+                Command: 'rpt cmd 456 ilink 12 123'
+
+ami-disconnect:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'UserEvent'
+                    UserEvent: 'TimerExpired'
+                    TimerEvent: 'postreconnect'
+        callback:
+            module: 'test_module'
+            method: 'check_connected_receive_variables'
+        ami-actions:
+            action:
+                Action: 'Command'
+                Command: 'rpt cmd 456 ilink 11 123'
+
+ami-stop:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'UserEvent'
+                    UserEvent: 'TimerExpired'
+                    TimerEvent: 'finished'
+            count: 1
+        callback:
+            module: 'test_module'
+            method: 'check_after_disconnect'
+        stop_test:
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_userevent'
+        - asterisk: 'app_originate'
+        - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
