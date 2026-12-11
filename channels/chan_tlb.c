@@ -1433,9 +1433,10 @@ static int find_delete(struct TLB_node *key, struct ast_channel **hangup_chan)
 		found = 1;
 		tdelete(key, &TLB_node_list, compare_ip);
 		if (p) {
+			struct ast_channel *owner = p->owner;
 			p->hangup = 1;
-			if (hangup_chan && p->owner && !*hangup_chan) {
-				*hangup_chan = ast_channel_ref(p->owner);
+			if (hangup_chan && owner && !*hangup_chan) {
+				*hangup_chan = ast_channel_ref(owner);
 			}
 		}
 	}
@@ -1665,34 +1666,26 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 	p->keepalive = KEEPALIVE_TIME;
 
 	/* TheLinkBox: send heartbeats and drop dead stations */
-	{
-		struct ast_channel *hangup_chan = NULL;
-
-		ast_mutex_lock(&instp->lock);
+	ast_mutex_lock(&instp->lock);
+	instp->TLB_node_test.ip[0] = '\0';
+	instp->TLB_node_test.port = 0;
+	twalk(TLB_node_list, send_heartbeat);
+	if (instp->TLB_node_test.ip[0] != '\0') {
+		if (find_delete(&instp->TLB_node_test, NULL)) {
+			bye_length = rtcp_make_bye(bye, sizeof(bye), "rtcp timeout");
+			sin.sin_family = AF_INET;
+			sin.sin_addr.s_addr = inet_addr(instp->TLB_node_test.ip);
+			sin.sin_port = htons(instp->TLB_node_test.port + 1);
+			for (i = 0; i < 20; i++) {
+				sendto(instp->ctrl_sock, bye, bye_length, 0, (struct sockaddr *) &sin, sizeof(sin));
+			}
+			ast_debug(1, "tlb: call=%s RTCP timeout, removing\n", instp->TLB_node_test.call);
+		}
 		instp->TLB_node_test.ip[0] = '\0';
 		instp->TLB_node_test.port = 0;
-		twalk(TLB_node_list, send_heartbeat);
-		if (instp->TLB_node_test.ip[0] != '\0') {
-			if (find_delete(&instp->TLB_node_test, &hangup_chan)) {
-				bye_length = rtcp_make_bye(bye, sizeof(bye), "rtcp timeout");
-				sin.sin_family = AF_INET;
-				sin.sin_addr.s_addr = inet_addr(instp->TLB_node_test.ip);
-				sin.sin_port = htons(instp->TLB_node_test.port + 1);
-				for (i = 0; i < 20; i++) {
-					sendto(instp->ctrl_sock, bye, bye_length, 0, (struct sockaddr *) &sin, sizeof(sin));
-				}
-				ast_debug(1, "tlb: call=%s RTCP timeout, removing\n", instp->TLB_node_test.call);
-			}
-			instp->TLB_node_test.ip[0] = '\0';
-			instp->TLB_node_test.port = 0;
-		}
-		ast_mutex_unlock(&instp->lock);
-		ast_mutex_unlock(&p->lock);
-		if (hangup_chan) {
-			ast_softhangup(hangup_chan, AST_SOFTHANGUP_DEV);
-			ast_channel_unref(hangup_chan);
-		}
 	}
+	ast_mutex_unlock(&instp->lock);
+	ast_mutex_unlock(&p->lock);
 	return 0;
 }
 
