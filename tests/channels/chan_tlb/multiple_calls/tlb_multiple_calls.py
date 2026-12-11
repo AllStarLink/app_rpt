@@ -72,6 +72,7 @@ class MultipleCalls:
         self.node_channels = {}
         self.channel_nodes = {}
         self.outbound_responses = set()
+        self.pending_originate_responses = {}
         self.poll_call = None
         self.verify_call = None
         self.disconnect_call = None
@@ -116,21 +117,31 @@ class MultipleCalls:
         self.poll_call = reactor.callLater(0.05, self.poll_peers)
 
     def originate_response(self, ami, event):
-        channel = event.get('channel', '')
-        node = self.channel_nodes.get(channel)
-        if node not in ('5003', '5004'):
+        channel = event.get('channel') or event.get('Channel', '')
+        if not channel:
             return ami, event
 
-        response = event.get('response', '')
+        node = self.channel_nodes.get(channel)
+        if node is None:
+            self.pending_originate_responses.setdefault(channel, []).append(event)
+            return ami, event
+
+        self._handle_originate_response(node, event)
+        return ami, event
+
+    def _handle_originate_response(self, node, event):
+        if node not in ('5003', '5004'):
+            return
+
+        response = event.get('response') or event.get('Response', '')
         if response.lower() != 'success':
             self.fail('Outbound call to TLB node %s failed: %s (reason %s)' %
                       (node, response or 'unknown response',
-                       event.get('reason', 'unknown')))
-            return ami, event
+                       event.get('reason') or event.get('Reason', 'unknown')))
+            return
 
         self.outbound_responses.add(node)
         self.maybe_schedule_verification()
-        return ami, event
 
     def originate_failed(self, failure):
         self.fail('Could not originate outbound TLB call: %s' %
@@ -178,6 +189,8 @@ class MultipleCalls:
 
         self.channel_nodes[channel] = node
         self.node_channels[node] = channel
+        for pending_event in self.pending_originate_responses.pop(channel, []):
+            self._handle_originate_response(node, pending_event)
         return True
 
     def maybe_schedule_verification(self):
