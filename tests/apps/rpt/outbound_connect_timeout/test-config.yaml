@@ -1,0 +1,37 @@
+testinfo:
+    summary: 'Clean up an outbound IAX2 call that does not answer'
+    description: |
+        Start an ordinary outbound app_rpt link whose IAX2 destination accepts
+        the call but never answers. Expect two IAX2 Hangup events and fail if
+        the 12-second reactor deadline is reached. This checks call teardown,
+        not the exact connection timeout or the displayed link state.
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'outbound_connect_timeout.OutboundConnectTimeoutTest'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 12
+    stop-after-scenarios: False
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'func_callerid'
+        - asterisk: 'func_channel'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
