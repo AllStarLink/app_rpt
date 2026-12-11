@@ -11,52 +11,11 @@ test-modules:
     test-object:
         config-section: test-object-config
         typename: 'outbound_connect_timeout.OutboundConnectTimeoutTest'
-    modules:
-        -
-            config-section: timer-originator
-            typename: 'pluggable_modules.Originator'
-        -
-            config-section: start-link
-            typename: 'pluggable_modules.EventActionModule'
-        -
-            config-section: timeout-hangup
-            typename: 'pluggable_modules.EventActionModule'
 
 test-object-config:
     connect-ami: True
     reactor-timeout: 12
     stop-after-scenarios: False
-
-timer-originator:
-    channel: 'Local/s@wait'
-    context: 'timer'
-    exten: 'start'
-    priority: '1'
-    trigger: 'ami_connect'
-
-start-link:
-    -
-        ami-events:
-            conditions:
-                match:
-                    Event: 'UserEvent'
-                    UserEvent: 'TimerExpired'
-                    TimerEvent: start
-            count: 1
-        ami-actions:
-            action:
-                Action: 'Command'
-                Command: 'rpt cmd 456 ilink 3 123'
-
-timeout-hangup:
-    -
-        ami-events:
-            conditions:
-                match:
-                    Event: 'Hangup'
-                    Channel: 'IAX2/.*'
-            count: 2
-        stop_test:
 
 properties:
     tags:
@@ -67,7 +26,6 @@ properties:
         - python: 'starpy'
         - asterisk: 'app_dial'
         - asterisk: 'app_rpt'
-        - asterisk: 'app_userevent'
         - asterisk: 'bridge_softmix'
         - asterisk: 'chan_bridge_media'
         - asterisk: 'chan_iax2'

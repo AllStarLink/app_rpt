@@ -11,39 +11,11 @@ test-modules:
     test-object:
         config-section: test-object-config
         typename: 'outbound_permanent_connect_timeout.OutboundPermanentConnectTimeoutTest'
-    modules:
-        -
-            config-section: timer-originator
-            typename: 'pluggable_modules.Originator'
-        -
-            config-section: start-link
-            typename: 'pluggable_modules.EventActionModule'
 
 test-object-config:
     connect-ami: True
     reactor-timeout: 18
     stop-after-scenarios: False
-
-timer-originator:
-    channel: 'Local/s@wait'
-    context: 'timer'
-    exten: 'start'
-    priority: '1'
-    trigger: 'ami_connect'
-
-start-link:
-    -
-        ami-events:
-            conditions:
-                match:
-                    Event: 'UserEvent'
-                    UserEvent: 'TimerExpired'
-                    TimerEvent: start
-            count: 1
-        ami-actions:
-            action:
-                Action: 'Command'
-                Command: 'rpt cmd 456 ilink 13 123'
 
 properties:
     tags:
@@ -54,7 +26,6 @@ properties:
         - python: 'starpy'
         - asterisk: 'app_dial'
         - asterisk: 'app_rpt'
-        - asterisk: 'app_userevent'
         - asterisk: 'bridge_softmix'
         - asterisk: 'chan_bridge_media'
         - asterisk: 'chan_iax2'
