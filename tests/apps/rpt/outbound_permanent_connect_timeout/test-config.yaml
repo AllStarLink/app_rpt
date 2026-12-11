@@ -2,8 +2,9 @@ testinfo:
     summary: 'Clean up an unanswered permanent outbound IAX2 call'
     description: |
         Start a permanent outbound app_rpt link whose IAX2 destination accepts
-        the call but never answers. Each outbound IAX2 attempt must hang up
-        after MAXCONNECTTIME so the permanent retry contract can continue.
+        the call but never answers. Expect four distinct IAX2 Hangup events
+        across two call attempts before the 18-second reactor deadline. This
+        checks teardown and retry, not the exact timeout of each attempt.
 
 test-modules:
     add-test-to-search-path: True

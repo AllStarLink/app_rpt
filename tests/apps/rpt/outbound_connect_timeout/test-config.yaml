@@ -2,8 +2,9 @@ testinfo:
     summary: 'Clean up an outbound IAX2 call that does not answer'
     description: |
         Start an ordinary outbound app_rpt link whose IAX2 destination accepts
-        the call but never answers. The outbound IAX2 channel must hang up after
-        MAXCONNECTTIME instead of remaining stuck in Connecting.
+        the call but never answers. Expect two IAX2 Hangup events and fail if
+        the 12-second reactor deadline is reached. This checks call teardown,
+        not the exact connection timeout or the displayed link state.
 
 test-modules:
     add-test-to-search-path: True
