@@ -132,6 +132,7 @@ struct http_registry {
 	int family;						 /*!< family filter used to initialize the address lookup */
 	int refresh;					 /*!< How often to refresh */
 	struct ast_sockaddr us;			 /*!< Who the server thinks we are */
+	char ca_file[PATH_MAX];			 /*!< Optional custom CA bundle for HTTPS verification */
 };
 
 struct http_registry_req {
