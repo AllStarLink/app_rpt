@@ -3,3 +3,4 @@ tests:
     - test: 'fast_connect_disconnect'
     - test: 'outbound_connect_timeout'
     - test: 'outbound_permanent_connect_timeout'
+    - test: 'http_registration'
