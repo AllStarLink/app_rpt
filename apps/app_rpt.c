@@ -3731,16 +3731,16 @@ static inline int periodic_process_link(struct rpt *myrpt, struct rpt_link *l, c
 	l->elaptime += elap;
 	/* if connection has taken too long */
 	if (l->outbound) {
-		if ((l->elaptime > MAXCONNECTTIME) && ((!l->chan) || (ast_channel_state(l->chan) != AST_STATE_UP))) {
-			l->elaptime = 0;
-			if (!l->outbound) {
-				ast_debug(1, "Connection taking too long, giving up on link");
-				l->disced = RPT_LINK_DISCONNECT;
-			} else {
-				ast_debug(1, "Connection taking too long, resetting retry timer");
-				l->retrytimer = RETRY_TIMER_MS;
+		/* A timed-out call must actually end. Let the link thread handle
+		 * the hangup normally, retaining its retry/intentional-disconnect
+		 * semantics. Never rearm a retry timer while the channel is absent.
+		 */
+		if (l->chan && l->elaptime > MAXCONNECTTIME && l->disced == RPT_LINK_DISCONNECT_NONE) {
+			ast_channel_lock(l->chan);
+			if (ast_channel_state(l->chan) != AST_STATE_UP && !ast_check_hangup_locked(l->chan)) {
+				ast_softhangup_nolock(l->chan, AST_SOFTHANGUP_DEV);
 			}
-			return 0;
+			ast_channel_unlock(l->chan);
 		}
 
 		/*
@@ -3756,6 +3756,10 @@ static inline int periodic_process_link(struct rpt *myrpt, struct rpt_link *l, c
 			if (l->disced == RPT_LINK_DISCONNECT) {
 				link_disconnect_finished(myrpt, l);
 			}
+			return -1;
+		}
+		/* An ordinary link that never answered has no reconnect contract. */
+		if (!l->chan && !l->hasconnected) {
 			return -1;
 		}
 		/*

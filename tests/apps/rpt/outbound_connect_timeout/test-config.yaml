@@ -1,0 +1,40 @@
+testinfo:
+    summary: 'Clean up an outbound IAX2 call that does not answer'
+    description: |
+        Regression for PR #1369: an unanswered outbound call could remain
+        stuck Connecting because the timeout reset the retry timer without
+        ending the channel. The local IAX2 destination accepts the call but
+        never answers. Two distinct IAX2 Hangup events, one for each end of
+        the call, demonstrate teardown before test shutdown. Fail at the
+        12-second reactor deadline; this does not measure the exact timeout
+        or inspect the displayed link state.
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'outbound_connect_timeout.OutboundConnectTimeoutTest'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 12
+    stop-after-scenarios: False
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'func_callerid'
+        - asterisk: 'func_channel'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
