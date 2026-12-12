@@ -4370,7 +4370,7 @@ static void voter_client_free_all(void)
 static int reload(void)
 {
 	struct ast_flags zeroflag = { 0 };
-	int i, n, instance_buflen, buflen, oldtoctype, oldlevel;
+	int i, n, instance_buflen, buflen, oldtoctype, oldlevel, oldlevelset;
 	uint config_linger, config_ctcss, config_linger_thresh, config_count_thresh, config_rssi_thresh;
 	uint8_t *tempbuf;
 	char *ctg, *cp, *cp1, *cp2, *strs[40], newclient, data[100], oldctcss[100];
@@ -4514,10 +4514,11 @@ static int reload(void)
 		} else {
 			p->txctcssfreq[0] = 0;
 		}
-		/* Backup the old CTCSS level, so we can tell if it changed when
-		 * we read in the txctcsslevel variable.
+		/* Backup the old CTCSS level and saved default separately. Runtime level
+		 * can differ from txctcsslevelset after "voter tone".
 		 */
 		oldlevel = p->txctcsslevel;
+		oldlevelset = p->txctcsslevelset;
 		/* Load the txctcsslevel value, or set it to a default level of 62.
 		 * Why 62?
 		 */
@@ -4688,7 +4689,7 @@ static int reload(void)
 					ast_log(LOG_ERROR, "VOTER %i: Unable to create PMR channel; keeping prior CTCSS settings\n", p->nodenum);
 					ast_copy_string(p->txctcssfreq, oldctcss, sizeof(p->txctcssfreq));
 					p->txctcsslevel = oldlevel;
-					p->txctcsslevelset = oldlevel;
+					p->txctcsslevelset = oldlevelset;
 					p->txtoctype = oldtoctype;
 				} else {
 					voter_pmr_configure(p, new_pmr);
