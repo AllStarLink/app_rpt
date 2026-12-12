@@ -243,7 +243,7 @@ i16 string_parse(char *src, char **dest, char ***ptrs)
 */
 i16 code_string_parse(t_pmr_chan *pChan)
 {
-	i16 i, ii, ti;
+	i16 i, ti;
 	char *p;
 	float f, maxctcsstxfreq;
 
