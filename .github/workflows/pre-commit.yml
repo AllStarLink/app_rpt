@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: cpp-linter/cpp-linter-action@v2
         id: linter
         env:
@@ -36,7 +38,7 @@ jobs:
           version: '19'
           lines-changed-only: true
           format-review: false
-          no-lgtm: true
+          no-lgtm: false
           style: 'file:./.dev/.clang-format'  # Use .clang-format config file
           tidy-checks: '-*' # Use .clang-tidy config file
           # only 'update' a single comment in a pull request thread.
