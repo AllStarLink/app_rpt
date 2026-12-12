@@ -72,7 +72,20 @@ class IPv6RegistrationServer(ThreadingHTTPServer):
 
 
 class HttpRegistrationIPv6TestCase(TestCaseModule):
+    @staticmethod
+    def _is_ipv6_available():
+        if not socket.has_ipv6:
+            return False
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+                probe.bind(("::1", 0))
+            return True
+        except OSError:
+            return False
     def __init__(self, test_path="", test_config=None):
+        if not self._is_ipv6_available():
+            raise RuntimeError("IPv6 loopback (::1) is not available on this host")
+
         self._temporary_directory = tempfile.TemporaryDirectory()
         self._request_received = False
         self._request_error = None
@@ -123,11 +136,13 @@ class HttpRegistrationIPv6TestCase(TestCaseModule):
                 "CURLcode curl_easy_perform(CURL *curl) {\n"
                 "    static CURLcode (*real_perform)(CURL *) = NULL;\n"
                 "    if (!real_perform) real_perform = dlsym(RTLD_NEXT, \"curl_easy_perform\");\n"
+                "    curl_easy_setopt(curl, CURLOPT_PROXY, \"\");\n"
                 "    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);\n"
                 "    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);\n"
                 "    return real_perform(curl);\n"
                 "}\n"
             )
+
         subprocess.run(
             ["gcc", "-shared", "-fPIC", shim_c, "-o", shim_so, "-lcurl", "-ldl"],
             check=True,
@@ -197,8 +212,7 @@ class HttpRegistrationIPv6TestCase(TestCaseModule):
         output = result.output
         expected_status = (
             "4242",
-            "2001:db8::10",
-            "4569",
+            "[2001:db8::10]:4569",
             "3600",
             "Registered",
             "1 HTTP registration",

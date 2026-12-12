@@ -121,11 +121,13 @@ class HttpRegistrationTestCase(TestCaseModule):
                 "CURLcode curl_easy_perform(CURL *curl) {\n"
                 "    static CURLcode (*real_perform)(CURL *) = NULL;\n"
                 "    if (!real_perform) real_perform = dlsym(RTLD_NEXT, \"curl_easy_perform\");\n"
+                "    curl_easy_setopt(curl, CURLOPT_PROXY, \"\");\n"
                 "    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);\n"
                 "    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);\n"
                 "    return real_perform(curl);\n"
                 "}\n"
             )
+
         subprocess.run(
             ["gcc", "-shared", "-fPIC", shim_c, "-o", shim_so, "-lcurl", "-ldl"],
             check=True,

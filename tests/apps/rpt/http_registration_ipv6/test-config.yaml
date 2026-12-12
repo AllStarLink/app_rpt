@@ -21,6 +21,7 @@ properties:
         - python: 'twisted'
         - python: 'starpy'
         - app: 'openssl'
+        - app: 'gcc'
         - asterisk: 'res_curl'
         - asterisk: 'chan_iax2'
         - asterisk: 'res_rpt_http_registrations'
