@@ -3290,53 +3290,37 @@ static void *voter_xmit(void *data)
 			ast_mutex_lock(&p->txqlock);
 			f2 = AST_LIST_REMOVE_HEAD(&p->txq, frame_list);
 			ast_mutex_unlock(&p->txqlock);
-			if (p->pmrChan) {
-				p->pmrChan->txPttIn = 1; /* Request to key the transmitter. */
-				PmrTx(p->pmrChan, (i16 *) f2->data.ptr);
-				ast_frfree(f2);
-			}
 		}
 		f1 = NULL;
-		/* txact will be set here if there is transmit activity taking place. If
-		 * we are done transmitting, txact will be false, and we request pmrChan to
-		 * un-key the transmitter (if pmrChan needs to be notified).
+		/* Feed, silence-fill, and advance one PMR generation under the same lock so
+		 * reload cannot swap the channel between input and output processing.
 		 */
-		if (!txact && p->pmrChan) {
+		ast_mutex_lock(&p->xmit_lock);
+		if (f2 && p->pmrChan) {
+			p->pmrChan->txPttIn = 1; /* Request to key the transmitter. */
+			PmrTx(p->pmrChan, (i16 *) f2->data.ptr);
+			ast_frfree(f2);
+			f2 = NULL;
+		} else if (!txact && p->pmrChan) {
 			p->pmrChan->txPttIn = 0; /* Request to un-key the transmitter. */
 		}
-		/* If we have transmit activity taking place (frames to send), but we
-		 * don't need to process it through pmrChan, copy the frame into the
-		 * transmit buffer (xmtbuf), and translate the frame (f2) from slin to
-		 * ulaw, and put the result in f1 for later processing (sending to clients).
-		 */
-		if (txact && (!p->pmrChan)) {
-			memcpy(xmtbuf, f2->data.ptr, sizeof(xmtbuf));
-			f1 = ast_translate(p->fromast, f2, 1);
-			if (!f1) {
-				ast_log(LOG_ERROR, "VOTER %i: Can not translate frame to receive from Asterisk\n", p->nodenum);
-				ast_frfree(f2);
-				continue;
-			}
-		}
-		/* Select the audio from a PMR-enabled instance. Pager audio takes
-		 * precedence, otherwise normal PMR-processed audio is used. If
-		 * neither is active, send pmrChan silence.
-		 */
 		if (p->pmrChan) {
+			int pmr_tx_out;
+
 			/* If the transmitter is still keyed by the pmrChan, but we are
 			 * finished sending audio frames, send pmrChan silent frames so
 			 * that it can un-key cleanly.
 			 */
 			if (p->pmrChan->txPttOut && (!txact)) {
 				memset(xmtbuf, 0, sizeof(xmtbuf));
-				if (p->pmrChan) {
-					PmrTx(p->pmrChan, xmtbuf);
-				}
+				PmrTx(p->pmrChan, xmtbuf);
 			}
 			/* Advance the PMR processing cycle, and put the processed audio
 			 * from the pmrChan in xmtbuf1.
 			 */
 			PmrRx(p->pmrChan, dummybuf1, dummybuf2, xmtbuf1);
+			pmr_tx_out = p->pmrChan->txPttOut;
+			ast_mutex_unlock(&p->xmit_lock);
 			txqueue = 0;
 			/* Count the frames in the pager queue (p->pagerq). */
 			ast_mutex_lock(&p->pagerqlock);
@@ -3381,7 +3365,7 @@ static void *voter_xmit(void *data)
 				 * run it through a limiter, building a slin Asterisk frame
 				 * based on xmtbuf.
 				 */
-				txact = p->pmrChan->txPttOut;
+				txact = pmr_tx_out;
 				for (i = 0; i < FRAME_SIZE; i++) {
 					xmtbuf[i] = xmtbuf1[i * 2];
 					if (xmtbuf[i] > 28000) {
@@ -3403,6 +3387,18 @@ static void *voter_xmit(void *data)
 				f1 = ast_translate(p->fromast, &fr, 0);
 				if (!f1) {
 					ast_log(LOG_ERROR, "VOTER %i: Can not translate frame to receive from Asterisk\n", p->nodenum);
+					continue;
+				}
+			}
+		} else {
+			ast_mutex_unlock(&p->xmit_lock);
+			/* No PMR: copy/translate the dequeued frame directly if transmitting. */
+			if (txact && f2) {
+				memcpy(xmtbuf, f2->data.ptr, sizeof(xmtbuf));
+				f1 = ast_translate(p->fromast, f2, 1);
+				if (!f1) {
+					ast_log(LOG_ERROR, "VOTER %i: Can not translate frame to receive from Asterisk\n", p->nodenum);
+					ast_frfree(f2);
 					continue;
 				}
 			}
@@ -3913,6 +3909,28 @@ static void *voter_xmit(void *data)
 }
 
 /*!
+ * \brief Initialize a newly created PMR channel for voter CTCSS TX.
+ */
+static void voter_pmr_configure(struct voter_pvt *p, t_pmr_chan *pmr)
+{
+	pmr->radioDuplex = 1;
+	pmr->b.loopback = 0;
+	pmr->b.radioactive = 1;
+	pmr->txrxblankingtime = 0;
+	pmr->rxCpuSaver = 0;
+	pmr->txCpuSaver = 0;
+	*(pmr->prxSquelchAdjust) = 0;
+	*(pmr->prxVoiceAdjust) = 0;
+	*(pmr->prxCtcssAdjust) = 0;
+	pmr->rxCtcss->relax = 0;
+	pmr->txTocType = p->txtoctype;
+	pmr->spsTxOutA->outputGain = 250;
+	*pmr->ptxCtcssAdjust = p->txctcsslevel;
+	pmr->pTxCodeDefault = p->txctcssfreq;
+	pmr->pTxCodeSrc = p->txctcssfreq;
+}
+
+/*!
  * \brief Create and initialize a VOTER channel instance for the requested node from Asterisk.
  *
  * Allocates and initializes per-node private state, translators, DSP, channel
@@ -4214,23 +4232,16 @@ static struct ast_channel *voter_request(const char *type, struct ast_format_cap
 		tChan.b.txboost = 1;
 		if (p->pmrChan) {
 			destroyPmrChannel(p->pmrChan);
+			p->pmrChan = NULL;
 		}
 		p->pmrChan = createPmrChannel(&tChan, FRAME_SIZE);
-		p->pmrChan->radioDuplex = 1;
-		p->pmrChan->b.loopback = 0;
-		p->pmrChan->b.radioactive = 1;
-		p->pmrChan->txrxblankingtime = 0;
-		p->pmrChan->rxCpuSaver = 0;
-		p->pmrChan->txCpuSaver = 0;
-		*(p->pmrChan->prxSquelchAdjust) = 0;
-		*(p->pmrChan->prxVoiceAdjust) = 0;
-		*(p->pmrChan->prxCtcssAdjust) = 0;
-		p->pmrChan->rxCtcss->relax = 0;
-		p->pmrChan->txTocType = p->txtoctype;
-		p->pmrChan->spsTxOutA->outputGain = 250;
-		*p->pmrChan->ptxCtcssAdjust = p->txctcsslevel;
-		p->pmrChan->pTxCodeDefault = p->txctcssfreq;
-		p->pmrChan->pTxCodeSrc = p->txctcssfreq;
+		if (!p->pmrChan) {
+			ast_log(LOG_ERROR, "VOTER %i: Unable to create PMR channel\n", p->nodenum);
+			ast_config_destroy(cfg);
+			ast_hangup(chan);
+			return NULL;
+		}
+		voter_pmr_configure(p, p->pmrChan);
 	}
 	i = 0;
 	ctg = NULL;
@@ -4650,42 +4661,54 @@ static int reload(void)
 			val = DEFAULT_GTXGAIN;
 		}
 		p->gtxgain = pow(10.0, atof(val) / 20.0);
-		/* If new CTCSS frequency, CTCSS turn off code, or CTCSS level were specified,
-		 * we need to recreate the PMR channel.
+		/* Recreate PMR when CTCSS settings change, when tone is newly required
+		 * without a PMR, or when tone was removed.
 		 */
-		if (strcmp(oldctcss, p->txctcssfreq) || (oldtoctype != p->txtoctype) || (oldlevel != p->txctcsslevel)) {
-			t_pmr_chan tChan;
-			ast_debug(1, "VOTER %i: CTCSS frequency, level, or turn off code type changed, recreating PMR channel\n", p->nodenum);
+		{
+			int settings_changed = strcmp(oldctcss, p->txctcssfreq) || (oldtoctype != p->txtoctype) || (oldlevel != p->txctcsslevel);
+			int want_pmr = p->txctcssfreq[0] != 0;
+			int need_rebuild = want_pmr && (settings_changed || !p->pmrChan);
+			int need_remove = (!want_pmr) && p->pmrChan;
 
-			if (p->pmrChan) {
-				destroyPmrChannel(p->pmrChan);
-			}
-			p->pmrChan = 0;
-			if (p->txctcssfreq[0]) {
+			if (need_rebuild) {
+				t_pmr_chan tChan;
+				t_pmr_chan *new_pmr;
+				t_pmr_chan *old_pmr;
+
+				ast_debug(1, "VOTER %i: CTCSS settings require PMR (re)create\n", p->nodenum);
 				memset(&tChan, 0, sizeof(t_pmr_chan));
-
 				tChan.pTxCodeDefault = p->txctcssfreq;
 				tChan.pTxCodeSrc = p->txctcssfreq;
 				tChan.pRxCodeSrc = p->txctcssfreq;
 				tChan.txMod = 2;
 				tChan.txMixA = TX_OUT_COMPOSITE;
 				tChan.b.txboost = 1;
-				p->pmrChan = createPmrChannel(&tChan, FRAME_SIZE);
-				p->pmrChan->radioDuplex = 1;
-				p->pmrChan->b.loopback = 0;
-				p->pmrChan->b.radioactive = 1;
-				p->pmrChan->txrxblankingtime = 0;
-				p->pmrChan->rxCpuSaver = 0;
-				p->pmrChan->txCpuSaver = 0;
-				*(p->pmrChan->prxSquelchAdjust) = 0;
-				*(p->pmrChan->prxVoiceAdjust) = 0;
-				*(p->pmrChan->prxCtcssAdjust) = 0;
-				p->pmrChan->rxCtcss->relax = 0;
-				p->pmrChan->txTocType = p->txtoctype;
-				p->pmrChan->spsTxOutA->outputGain = 250;
-				*p->pmrChan->ptxCtcssAdjust = p->txctcsslevel;
-				p->pmrChan->pTxCodeDefault = p->txctcssfreq;
-				p->pmrChan->pTxCodeSrc = p->txctcssfreq;
+				new_pmr = createPmrChannel(&tChan, FRAME_SIZE);
+				if (!new_pmr) {
+					ast_log(LOG_ERROR, "VOTER %i: Unable to create PMR channel; keeping prior CTCSS settings\n", p->nodenum);
+					ast_copy_string(p->txctcssfreq, oldctcss, sizeof(p->txctcssfreq));
+					p->txctcsslevel = oldlevel;
+					p->txctcsslevelset = oldlevel;
+					p->txtoctype = oldtoctype;
+				} else {
+					voter_pmr_configure(p, new_pmr);
+					ast_mutex_lock(&p->xmit_lock);
+					old_pmr = p->pmrChan;
+					p->pmrChan = new_pmr;
+					ast_mutex_unlock(&p->xmit_lock);
+					if (old_pmr) {
+						destroyPmrChannel(old_pmr);
+					}
+				}
+			} else if (need_remove) {
+				t_pmr_chan *old_pmr;
+
+				ast_debug(1, "VOTER %i: CTCSS removed, destroying PMR channel\n", p->nodenum);
+				ast_mutex_lock(&p->xmit_lock);
+				old_pmr = p->pmrChan;
+				p->pmrChan = NULL;
+				ast_mutex_unlock(&p->xmit_lock);
+				destroyPmrChannel(old_pmr);
 			}
 		}
 	}
