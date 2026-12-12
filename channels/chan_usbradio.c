@@ -1368,7 +1368,9 @@ static void *hidthread(void *arg)
 				ast_log(LOG_NOTICE, "radio active set to [%s]\n", o->name);
 			}
 		}
-		xpmr_config(o);
+		if (xpmr_config(o)) {
+			ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+		}
 		mixer_write(o);
 		mult_set(o);
 
@@ -1958,7 +1960,9 @@ static int usbradio_text(struct ast_channel *c, const char *text)
 		ast_copy_string(o->set_txctcssfreqs, txpl, sizeof(o->set_txctcssfreqs));
 
 		o->remoted = 1;
-		xpmr_config(o);
+		if (xpmr_config(o)) {
+			ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+		}
 		return 0;
 	}
 	ast_log(LOG_ERROR, "Channel %s: Cannot parse usbradio cmd: %s\n", o->name, text);
@@ -2827,7 +2831,9 @@ static int usbradio_indicate(struct ast_channel *c, int cond_in, const void *dat
 			o->forcetxcode = 1;
 			memset(o->set_txctcssfreq, 0, sizeof(o->set_txctcssfreq)); /* Possibly unnecessary, if this is used as a string? */
 			ast_copy_string(o->set_txctcssfreq, data, sizeof(o->set_txctcssfreq));
-			xpmr_config(o);
+			if (xpmr_config(o)) {
+				ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+			}
 		}
 		break;
 	case AST_CONTROL_RADIO_UNKEY:
@@ -2978,7 +2984,9 @@ static struct ast_channel *usbradio_request(const char *type, struct ast_format_
 	}
 
 	o->remoted = 0;
-	xpmr_config(o);
+	if (xpmr_config(o)) {
+		ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+	}
 
 	return c;
 }

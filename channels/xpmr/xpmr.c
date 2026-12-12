@@ -243,7 +243,7 @@ i16 string_parse(char *src, char **dest, char ***ptrs)
 */
 i16 code_string_parse(t_pmr_chan *pChan)
 {
-	i16 i, ii, hit, ti;
+	i16 i, ii, ti;
 	char *p;
 	float f, maxctcsstxfreq;
 
@@ -257,20 +257,162 @@ i16 code_string_parse(t_pmr_chan *pChan)
 
 	maxctcssindex = CTCSS_NULL;
 	maxctcsstxfreq = CTCSS_NULL;
-	pChan->txctcssdefault_index = CTCSS_NULL;
-	pChan->txctcssdefault_value = CTCSS_NULL;
 
 	TRACEF(1, "code_string_parse(%i) 05\n", 0);
 
-	/* Parse both lists before mutating live decoder enable flags. */
-	pChan->numrxcodes = string_parse(pChan->pRxCodeSrc, &(pChan->pRxCodeStr), &(pChan->pRxCode));
-	if (pChan->numrxcodes < 0) {
-		return -1;
+	/*
+	 * Parse and allocate replacement FIR histories before mutating the live
+	 * channel so a failed live reconfig leaves the previous state intact.
+	 */
+	{
+		char *new_rx_str = NULL;
+		char **new_rx_code = NULL;
+		char *new_tx_str = NULL;
+		char **new_tx_code = NULL;
+		i16 numrx;
+		i16 numtx;
+		t_pmr_sps *tx_sps = pChan->spsTxLsdLpf;
+		t_pmr_sps *rx_sps = pChan->spsRxLsd;
+		void *new_tx_x = NULL;
+		void *new_rx_x = NULL;
+		i16 tx_ncoef, tx_nx, tx_size_x, tx_size_coef;
+		i16 rx_ncoef, rx_nx, rx_size_x, rx_size_coef;
+		void *tx_coef;
+		void *rx_coef;
+		i32 tx_calcAdjust;
+		i32 rx_calcAdjust;
+		i16 rx_high = 0;
+		i16 thresh_idx;
+		float scan_f;
+		i16 scan_i;
+
+		if (!tx_sps || !rx_sps) {
+			return -1;
+		}
+
+		numrx = string_parse(pChan->pRxCodeSrc, &new_rx_str, &new_rx_code);
+		if (numrx < 0) {
+			return -1;
+		}
+		numtx = string_parse(pChan->pTxCodeSrc, &new_tx_str, &new_tx_code);
+		if (numtx < 0) {
+			ast_free(new_rx_str);
+			ast_free(new_rx_code);
+			return -1;
+		}
+
+		/* Derive filter cutoffs from the staged lists before any live mutation. */
+		thresh_idx = CtcssFreqIndex(203.5);
+		for (scan_i = 0; scan_i < numrx; scan_i++) {
+			if (!new_rx_code[scan_i]) {
+				continue;
+			}
+			if (sscanf(new_rx_code[scan_i], N_FMT(f), &scan_f) == 1) {
+				i16 ri = CtcssFreqIndex(scan_f);
+
+				if (ri > CTCSS_NULL && ri >= thresh_idx) {
+					rx_high = 1;
+				}
+			}
+		}
+		for (scan_i = 0; scan_i < numtx; scan_i++) {
+			if (!new_tx_code[scan_i]) {
+				continue;
+			}
+			if (sscanf(new_tx_code[scan_i], N_FMT(f), &scan_f) == 1) {
+				if (CtcssFreqIndex(scan_f) > CTCSS_NULL && scan_f > maxctcsstxfreq) {
+					maxctcsstxfreq = scan_f;
+				}
+			}
+		}
+		if (pChan->pTxCodeDefault && sscanf(pChan->pTxCodeDefault, N_FMT(f), &scan_f) == 1) {
+			if (CtcssFreqIndex(scan_f) > CTCSS_NULL && scan_f > maxctcsstxfreq) {
+				maxctcsstxfreq = scan_f;
+			}
+		}
+
+		if (maxctcsstxfreq > 203.5) {
+			tx_ncoef = taps_fir_lpf_250_9_66;
+			tx_size_coef = 2;
+			tx_coef = (void *) coef_fir_lpf_250_9_66;
+			tx_nx = taps_fir_lpf_250_9_66;
+			tx_size_x = 2;
+			tx_calcAdjust = gain_fir_lpf_250_9_66;
+		} else {
+			tx_ncoef = taps_fir_lpf_215_9_88;
+			tx_size_coef = 2;
+			tx_coef = (void *) coef_fir_lpf_215_9_88;
+			tx_nx = taps_fir_lpf_215_9_88;
+			tx_size_x = 2;
+			tx_calcAdjust = gain_fir_lpf_215_9_88;
+		}
+		if (rx_high) {
+			rx_ncoef = taps_fir_lpf_250_9_66;
+			rx_size_coef = 2;
+			rx_coef = (void *) coef_fir_lpf_250_9_66;
+			rx_nx = taps_fir_lpf_250_9_66;
+			rx_size_x = 2;
+			rx_calcAdjust = gain_fir_lpf_250_9_66;
+		} else {
+			rx_ncoef = taps_fir_lpf_215_9_88;
+			rx_size_coef = 2;
+			rx_coef = (void *) coef_fir_lpf_215_9_88;
+			rx_nx = taps_fir_lpf_215_9_88;
+			rx_size_x = 2;
+			rx_calcAdjust = gain_fir_lpf_215_9_88;
+		}
+
+		new_tx_x = xpmr_calloc(tx_nx, tx_size_x);
+		if (!new_tx_x) {
+			ast_free(new_rx_str);
+			ast_free(new_rx_code);
+			ast_free(new_tx_str);
+			ast_free(new_tx_code);
+			return -1;
+		}
+		new_rx_x = xpmr_calloc(rx_nx, rx_size_x);
+		if (!new_rx_x) {
+			ast_free(new_tx_x);
+			ast_free(new_rx_str);
+			ast_free(new_rx_code);
+			ast_free(new_tx_str);
+			ast_free(new_tx_code);
+			return -1;
+		}
+
+		/* Commit staged lists and filters together. */
+		ast_free(pChan->pRxCodeStr);
+		ast_free(pChan->pRxCode);
+		ast_free(pChan->pTxCodeStr);
+		ast_free(pChan->pTxCode);
+		pChan->pRxCodeStr = new_rx_str;
+		pChan->pRxCode = new_rx_code;
+		pChan->pTxCodeStr = new_tx_str;
+		pChan->pTxCode = new_tx_code;
+		pChan->numrxcodes = numrx;
+		pChan->numtxcodes = numtx;
+
+		ast_free(tx_sps->x);
+		tx_sps->x = new_tx_x;
+		tx_sps->ncoef = tx_ncoef;
+		tx_sps->size_coef = tx_size_coef;
+		tx_sps->coef = tx_coef;
+		tx_sps->nx = tx_nx;
+		tx_sps->size_x = tx_size_x;
+		tx_sps->calcAdjust = tx_calcAdjust;
+
+		ast_free(rx_sps->x);
+		rx_sps->x = new_rx_x;
+		rx_sps->ncoef = rx_ncoef;
+		rx_sps->size_coef = rx_size_coef;
+		rx_sps->coef = rx_coef;
+		rx_sps->nx = rx_nx;
+		rx_sps->size_x = rx_size_x;
+		rx_sps->calcAdjust = rx_calcAdjust;
 	}
-	pChan->numtxcodes = string_parse(pChan->pTxCodeSrc, &(pChan->pTxCodeStr), &(pChan->pTxCode));
-	if (pChan->numtxcodes < 0) {
-		return -1;
-	}
+
+	pChan->txctcssdefault_index = CTCSS_NULL;
+	pChan->txctcssdefault_value = CTCSS_NULL;
 
 	pChan->b.ctcssRxEnable = pChan->b.ctcssTxEnable = 0;
 	pChan->b.dcsRxEnable = pChan->b.dcsTxEnable = 0;
@@ -422,105 +564,19 @@ i16 code_string_parse(t_pmr_chan *pChan)
 		}
 	}
 
-	/* set x for maximum length and just change pointers */
-	TRACEF(1, "code_string_parse() Filter Config \n");
-	pSps = pChan->spsTxLsdLpf;
-	if (!pSps) {
-		return -1;
-	}
-	{
-		void *new_x;
-		i16 ncoef, nx, size_x, size_coef;
-		void *coef;
-		i32 calcAdjust;
-
-		if (maxctcsstxfreq > 203.5) {
-			ncoef = taps_fir_lpf_250_9_66;
-			size_coef = 2;
-			coef = (void *) coef_fir_lpf_250_9_66;
-			nx = taps_fir_lpf_250_9_66;
-			size_x = 2;
-			calcAdjust = gain_fir_lpf_250_9_66;
-			TRACEF(1, "code_string_parse() Tx Filter Freq High\n");
-		} else {
-			ncoef = taps_fir_lpf_215_9_88;
-			size_coef = 2;
-			coef = (void *) coef_fir_lpf_215_9_88;
-			nx = taps_fir_lpf_215_9_88;
-			size_x = 2;
-			calcAdjust = gain_fir_lpf_215_9_88;
-			TRACEF(1, "code_string_parse() Tx Filter Freq Low\n");
-		}
-		new_x = xpmr_calloc(nx, size_x);
-		if (!new_x) {
-			return -1;
-		}
-		ast_free(pSps->x);
-		pSps->x = new_x;
-		pSps->ncoef = ncoef;
-		pSps->size_coef = size_coef;
-		pSps->coef = coef;
-		pSps->nx = nx;
-		pSps->size_x = size_x;
-		pSps->calcAdjust = calcAdjust;
-	}
-
-	/* CTCSS Rx Decoder Low Pass Filter */
-	hit = 0;
-	ii = CtcssFreqIndex(203.5);
-	for (i = ii; i < CTCSS_NUM_CODES; i++) {
-		if (pChan->rxCtcssMap[i] > CTCSS_NULL) {
-			hit = 1;
-		}
-	}
-
+	/* Filters were staged and installed before decoder maps were rebuilt. */
+	TRACEF(1, "code_string_parse() Filter Config committed\n");
 	pSps = pChan->spsRxLsd;
-	if (!pSps) {
-		return -1;
-	}
-	{
-		void *new_x;
-		i16 ncoef, nx, size_x, size_coef;
-		void *coef;
-		i32 calcAdjust;
-
-		if (hit) {
-			ncoef = taps_fir_lpf_250_9_66;
-			size_coef = 2;
-			coef = (void *) coef_fir_lpf_250_9_66;
-			nx = taps_fir_lpf_250_9_66;
-			size_x = 2;
-			calcAdjust = gain_fir_lpf_250_9_66;
-			TRACEF(1, "code_string_parse() Rx Filter Freq High\n");
-		} else {
-			ncoef = taps_fir_lpf_215_9_88;
-			size_coef = 2;
-			coef = (void *) coef_fir_lpf_215_9_88;
-			nx = taps_fir_lpf_215_9_88;
-			size_x = 2;
-			calcAdjust = gain_fir_lpf_215_9_88;
-			TRACEF(1, "code_string_parse() Rx Filter Freq Low\n");
-		}
-		new_x = xpmr_calloc(nx, size_x);
-		if (!new_x) {
-			return -1;
-		}
-		ast_free(pSps->x);
-		pSps->x = new_x;
-		pSps->ncoef = ncoef;
-		pSps->size_coef = size_coef;
-		pSps->coef = coef;
-		pSps->nx = nx;
-		pSps->size_x = size_x;
-		pSps->calcAdjust = calcAdjust;
-	}
-
 	if (pChan->b.ctcssRxEnable || pChan->b.dcsRxEnable || pChan->b.lmrRxEnable) {
 		pChan->rxCenterSlicerEnable = 1;
-		pSps->enabled = 1;
+		if (pSps) {
+			pSps->enabled = 1;
+		}
 	} else {
 		pChan->rxCenterSlicerEnable = 0;
-		pSps->enabled = 0;
+		if (pSps) {
+			pSps->enabled = 0;
+		}
 	}
 
 #if XPMR_DEBUG0 == 1
@@ -2937,8 +2993,10 @@ i16 destroyPmrChannel(t_pmr_chan *pChan)
 	ast_free(pChan->pTxCode);
 	pChan->pTxCode = NULL;
 
+#if XPMR_DEBUG0 == 1
 	ast_free(pChan->sdbg);
 	pChan->sdbg = NULL;
+#endif
 
 	/* CenterSlicer borrows pRxLsdLimit; do not free it again via the SPS chain. */
 	if (pChan->spsRxLsdNrz) {
