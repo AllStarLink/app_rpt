@@ -34,12 +34,14 @@ class OutboundConnectTimeoutTest(TestCaseModule):
     def on_command(self, ami, response):
         if self._stopping:
             return
-        if response.get('response') == 'Success':
-            LOGGER.info('Node 456 accepted the link command')
-            return
+        # Inspect CLI output before the AMI response status: a command
+        # rejected by app_rpt may still receive an AMI Success response.
         if response.get('output') in ('Node 456 is not ready.',
                                       'Unknown node number 456.'):
             reactor.callLater(0.1, self.start_link, ami)
+            return
+        if response.get('response') == 'Success':
+            LOGGER.info('Node 456 accepted the link command')
             return
         self.on_command_error(response)
 

@@ -1,9 +1,12 @@
 testinfo:
     summary: 'Clean up an unanswered permanent outbound IAX2 call'
     description: |
-        Start a permanent outbound app_rpt link whose IAX2 destination accepts
-        the call but never answers. Expect four distinct IAX2 Hangup events
-        across two call attempts before the 18-second reactor deadline. This
+        Regression for PR #1369: an unanswered outbound call could remain
+        stuck Connecting because the timeout reset the retry timer without
+        ending the channel. A permanent link must also retry after teardown.
+        The local IAX2 destination accepts but never answers each call. Four
+        distinct IAX2 Hangup events represent both ends of two call attempts
+        before test shutdown. Fail at the 18-second reactor deadline; this
         checks teardown and retry, not the exact timeout of each attempt.
 
 test-modules:
