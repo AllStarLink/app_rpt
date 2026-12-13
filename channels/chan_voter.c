@@ -3931,6 +3931,25 @@ static void voter_pmr_configure(struct voter_pvt *p, t_pmr_chan *pmr)
 }
 
 /*!
+ * \brief Atomically replace (or clear) a voter instance's PMR channel.
+ *
+ * Swaps \c p->pmrChan under \c xmit_lock, then destroys the previous channel
+ * outside the lock. Pass \c NULL to remove PMR.
+ */
+static void voter_pmr_replace(struct voter_pvt *p, t_pmr_chan *new_pmr)
+{
+	t_pmr_chan *old_pmr;
+
+	ast_mutex_lock(&p->xmit_lock);
+	old_pmr = p->pmrChan;
+	p->pmrChan = new_pmr;
+	ast_mutex_unlock(&p->xmit_lock);
+	if (old_pmr) {
+		destroyPmrChannel(old_pmr);
+	}
+}
+
+/*!
  * \brief Create and initialize a VOTER channel instance for the requested node from Asterisk.
  *
  * Allocates and initializes per-node private state, translators, DSP, channel
@@ -4674,7 +4693,6 @@ static int reload(void)
 			if (need_rebuild) {
 				t_pmr_chan tChan;
 				t_pmr_chan *new_pmr;
-				t_pmr_chan *old_pmr;
 
 				ast_debug(1, "VOTER %i: CTCSS settings require PMR (re)create\n", p->nodenum);
 				memset(&tChan, 0, sizeof(t_pmr_chan));
@@ -4693,23 +4711,11 @@ static int reload(void)
 					p->txtoctype = oldtoctype;
 				} else {
 					voter_pmr_configure(p, new_pmr);
-					ast_mutex_lock(&p->xmit_lock);
-					old_pmr = p->pmrChan;
-					p->pmrChan = new_pmr;
-					ast_mutex_unlock(&p->xmit_lock);
-					if (old_pmr) {
-						destroyPmrChannel(old_pmr);
-					}
+					voter_pmr_replace(p, new_pmr);
 				}
 			} else if (need_remove) {
-				t_pmr_chan *old_pmr;
-
 				ast_debug(1, "VOTER %i: CTCSS removed, destroying PMR channel\n", p->nodenum);
-				ast_mutex_lock(&p->xmit_lock);
-				old_pmr = p->pmrChan;
-				p->pmrChan = NULL;
-				ast_mutex_unlock(&p->xmit_lock);
-				destroyPmrChannel(old_pmr);
+				voter_pmr_replace(p, NULL);
 			}
 		}
 	}
