@@ -3,7 +3,8 @@ testinfo:
     description: |
         'Check RPT_LINKS and RPT_NUMLINKS with rpt show variables before
         connecting and after disconnecting. Verify the connected values on both
-        nodes and hold the connection through a scheduled link-list text update.'
+        nodes. AMI events from app_rpt drive each step, so the test does not
+        wait for fixed dialplan timers.'
 
 test-modules:
     add-test-to-search-path: True
@@ -15,22 +16,26 @@ test-modules:
             config-section: timer-originator
             typename: 'pluggable_modules.Originator'
         -
-            config-section: ami-connect
+            config-section: ami-nodes-ready
             typename: 'pluggable_modules.EventActionModule'
         -
-            config-section: ami-rxonly-connect
-            typename: 'pluggable_modules.EventActionModule'
-
-        -
-            config-section: ami-disconnect
+            config-section: ami-connected
             typename: 'pluggable_modules.EventActionModule'
         -
-            config-section: ami-stop
+            config-section: ami-monitor
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-stop-123
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-stop-backup-123
             typename: 'pluggable_modules.EventActionModule'
 
 test-object-config:
     connect-ami: True
-    reactor-timeout: 60
+    # Safety limit only. It is not a step timer.
+    # The test stops as soon as the disconnect events arrive.
+    reactor-timeout: 30
     stop-after-scenarios: False
 
 timer-originator:
@@ -40,30 +45,32 @@ timer-originator:
     priority: '1'
     trigger: 'ami_connect'
 
-ami-connect:
+ami-nodes-ready:
     -
         ami-events:
             conditions:
                 match:
                     Event: 'UserEvent'
-                    UserEvent: 'TimerExpired'
-                    TimerEvent: 'nodestart'
+                    UserEvent: 'StageTrigger'
+                    Stage: 'nodesready'
+            count: 1
         callback:
             module: 'test_module'
             method: 'check_before_connection'
-        ami-actions:
-            action:
-                Action: 'Command'
-                Command: 'rpt cmd 456 ilink 13 123'
 
-ami-rxonly-connect:
+ami-connected:
     -
         ami-events:
             conditions:
                 match:
-                    Event: 'UserEvent'
-                    UserEvent: 'TimerExpired'
-                    TimerEvent: 'postconnect'
+                    Event: 'RPT_ALINKS'
+                    Node: '456'
+                    EventValue: '1,123TU'
+            # The event can repeat. trigger-on-count fires only on the
+            # first one (event count equals min = 1); the Python guard
+            # also ignores repeats. '>N' accepts any count at or above N.
+            count: '>1'
+            trigger-on-count: True
         callback:
             module: 'test_module'
             method: 'check_connected_transcieve_variables'
@@ -72,14 +79,17 @@ ami-rxonly-connect:
                 Action: 'Command'
                 Command: 'rpt cmd 456 ilink 12 123'
 
-ami-disconnect:
+ami-monitor:
     -
         ami-events:
             conditions:
                 match:
-                    Event: 'UserEvent'
-                    UserEvent: 'TimerExpired'
-                    TimerEvent: 'postreconnect'
+                    Event: 'RPT_ALINKS'
+                    Node: '456'
+                    EventValue: '1,123RU'
+            # Same as ami-connected: the event was seen twice in one run.
+            count: '>1'
+            trigger-on-count: True
         callback:
             module: 'test_module'
             method: 'check_connected_receive_variables'
@@ -88,19 +98,37 @@ ami-disconnect:
                 Action: 'Command'
                 Command: 'rpt cmd 456 ilink 11 123'
 
-ami-stop:
+# The stop triggers use an anchored empty pattern for an empty value.
+# An empty pattern would match every event. Do not use stop_test here:
+# it stops the test when the count pattern matches, before the callback
+# runs. The callback stops the test only after the real disconnect check.
+# Node 123 is the inbound side. It reports the empty value after the
+# 10-second DISC_TIME grace period.
+ami-stop-123:
     -
         ami-events:
             conditions:
                 match:
-                    Event: 'UserEvent'
-                    UserEvent: 'TimerExpired'
-                    TimerEvent: 'finished'
-            count: 1
+                    Event: 'RPT_ALINKS'
+                    Node: '123'
+                    EventValue: '^$'
+            count: '>0'
         callback:
             module: 'test_module'
             method: 'check_after_disconnect'
-        stop_test:
+
+ami-stop-backup-123:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'RPT_NUMLINKS'
+                    Node: '123'
+                    EventValue: '0'
+            count: '>1'
+        callback:
+            module: 'test_module'
+            method: 'check_after_disconnect'
 
 properties:
     tags:
