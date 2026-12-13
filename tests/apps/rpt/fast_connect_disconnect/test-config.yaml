@@ -94,6 +94,8 @@ properties:
     dependencies:
         - python: 'twisted'
         - python: 'starpy'
+        - app: 'gcc'
+        - app: 'openssl'
         - asterisk: 'app_dial'
         - asterisk: 'app_userevent'
         - asterisk: 'app_originate'

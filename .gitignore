@@ -3,3 +3,5 @@
 .vs/
 pr_summary.md
 response*
+__pycache__/
+*.py[cod]
