@@ -103,14 +103,40 @@ def _wait_for_check(check, stage, timeout):
         time.sleep(0.1)
 
 
-def _send_rpt_cmd(test_object, command):
+def _send_rpt_cmd_once(test_object, command):
     asterisk = test_object.ast[0]
-    # cli_exec_blocking returns 0 when the expected text is present.
-    # A rejected command prints "is not ready".
-    # An accepted command prints no node error text.
-    # The next AMI event proves that the command worked.
+    # cli_exec_blocking returns 0 when "is not ready" is in the CLI output,
+    # and 2 when the text is not in the output. `rpt cmd` rejects a node
+    # whose rpt() thread has not set ready=1 yet. ready is set only after
+    # the node variables exist (apps/app_rpt.c, rpt()), so the variables
+    # can be right while the node still rejects the command. That gap is
+    # the ready flag. Retry only this rejection; never repeat a command
+    # the node accepted (no "is not ready" text).
+    # Returns "not_ready", "accepted", or "failed".
     result = asterisk.cli_exec_blocking(command, "is not ready")
-    return result != 0
+    if result == 0:
+        return "not_ready"
+    if result == 2:
+        return "accepted"
+    LOGGER.error("%s: command failed (CLI result %d)", command, result)
+    return "failed"
+
+
+def _send_rpt_cmd_when_ready(test_object, command, timeout=10):
+    deadline = time.time() + timeout
+    while True:
+        status = _send_rpt_cmd_once(test_object, command)
+        if status == "accepted":
+            # The next AMI event proves that the command worked.
+            return True
+        if status == "failed":
+            return False
+        if time.time() >= deadline:
+            LOGGER.error(
+                "%s: node rejected the command as not ready for %.1f seconds",
+                command, timeout)
+            return False
+        time.sleep(0.1)
 
 
 def _record_check_result(test_object, result):
@@ -133,16 +159,23 @@ def check_before_connection(test_object, triggered_by, source, extra):
         "before connection", 10)
     command_ok = False
     if test_object.link_connection_before_ok:
-        # Node variables exist at this point.
-        # Give the ready flag one short tick to catch up.
-        time.sleep(0.1)
-        command_ok = _send_rpt_cmd(
+        # Node variables exist at this point, but ready may lag them.
+        # Retry only the "not ready" rejection (bounded by the timeout).
+        command_ok = _send_rpt_cmd_when_ready(
             test_object, "rpt cmd 456 ilink 13 123")
         if not command_ok:
             LOGGER.error("before connection: connect command was rejected")
-    return _record_check_result(
+    # Fail fast. Stop the test here so the result names this stage
+    # instead of a 30-second reactor timeout with no later events.
+    result = _record_check_result(
         test_object, test_object.link_connection_before_ok and command_ok
     )
+    if not result:
+        try:
+            test_object.stop_reactor()
+        except Exception:
+            LOGGER.exception("before connection: could not stop the test")
+    return result
 
 
 def check_connected_transcieve_variables(test_object, triggered_by, source, extra):

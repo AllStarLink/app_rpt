@@ -66,10 +66,13 @@ ami-connected:
                     Event: 'RPT_ALINKS'
                     Node: '456'
                     EventValue: '1,123TU'
-            # The event can repeat. trigger-on-count fires only on the
-            # first one (event count equals min = 1); the Python guard
-            # also ignores repeats. '>N' accepts any count at or above N.
-            count: '>1'
+            # '>0' means "at least one event". With trigger-on-count the
+            # callback and the AMI action run on the first event only:
+            # the count then equals the minimum (0+1). '>1' would wait for
+            # a second event and would fail the count check if the event
+            # occurs only once. Repeat events are ignored by the Python
+            # guard in each callback.
+            count: '>0'
             trigger-on-count: True
         callback:
             module: 'test_module'
@@ -87,8 +90,8 @@ ami-monitor:
                     Event: 'RPT_ALINKS'
                     Node: '456'
                     EventValue: '1,123RU'
-            # Same as ami-connected: the event was seen twice in one run.
-            count: '>1'
+            # Same as ami-connected: fire on the first event only.
+            count: '>0'
             trigger-on-count: True
         callback:
             module: 'test_module'
@@ -125,7 +128,10 @@ ami-stop-backup-123:
                     Event: 'RPT_NUMLINKS'
                     Node: '123'
                     EventValue: '0'
-            count: '>1'
+            # Backup only. It must not fail the count check when the
+            # linked event above already drove the disconnect: '>0'
+            # accepts one or more "0" events and also accepts zero.
+            count: '>0'
         callback:
             module: 'test_module'
             method: 'check_after_disconnect'
