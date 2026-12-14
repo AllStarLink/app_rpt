@@ -1,71 +1,28 @@
-import logging
-import socket
-import struct
+import os
+import sys
 
-from twisted.internet import reactor
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tlb_common import (HEARTBEAT_INTERVAL, POLL_INTERVAL,  # noqa: E402
+                        TlbPeer, TlbTest, callerid_node, has_sdes)
 
 
-LOGGER = logging.getLogger(__name__)
-ASTERISK_CONTROL = ('127.0.0.1', 44967)
-PEER_PORT = 50000
 EXPECTED_CALLS = 4
 EXPECTED_NODES = ('5001', '5002', '5003', '5004')
 
 
-def rtcp_sdes(callsign):
-    callsign = callsign.encode('ascii')
-    chunk = b'\x00\x00\x00\x00\x02' + bytes([len(callsign)]) + callsign + b'\x00'
-    packet = bytearray(b'\x81\xca\x00\x00' + chunk)
-    packet.extend(b'\x00' * (-len(packet) % 4))
-    struct.pack_into('!H', packet, 2, len(packet) // 4 - 1)
-    return b'\x80\xc9\x00\x01\x00\x00\x00\x00' + bytes(packet)
-
-
-def rtcp_bye():
-    return b'\x80\xc9\x00\x01\x00\x00\x00\x00' + \
-        b'\x81\xcb\x00\x02\x00\x00\x00\x00\x03bye'
-
-
-def has_sdes(packet):
-    offset = 0
-    while offset + 4 <= len(packet):
-        packet_type = packet[offset + 1]
-        packet_size = (struct.unpack_from('!H', packet, offset + 2)[0] + 1) * 4
-        if packet_size < 4 or offset + packet_size > len(packet):
-            return False
-        if packet_type == 202:
-            return True
-        offset += packet_size
-    return False
-
-
-class Peer:
-    def __init__(self, address, callsign, inbound, node):
-        self.callsign = callsign
-        self.node = node
-        self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.control.setblocking(False)
-        self.control.bind((address, PEER_PORT + 1))
-        self.active = inbound
-        self.disconnected = False
-        self.announced = False
-        self.last_heartbeat = 0
-
-    def send_sdes(self):
-        self.control.sendto(rtcp_sdes(self.callsign), ASTERISK_CONTROL)
-
-    def send_bye(self):
-        self.control.sendto(rtcp_bye(), ASTERISK_CONTROL)
-
-    def close(self):
-        self.control.close()
-
-
-class MultipleCalls:
+class MultipleCalls(TlbTest):
     def __init__(self, module_config, test_object):
-        self.test_object = test_object
-        self.peers = []
-        self.peer_by_node = {}
+        peers = [
+            TlbPeer(address, callsign, node, inbound)
+            for address, callsign, inbound, node in (
+                ('127.0.0.2', 'IN1', True, '5001'),
+                ('127.0.0.3', 'IN2', True, '5002'),
+                ('127.0.0.4', 'OUT1', False, '5003'),
+                ('127.0.0.5', 'OUT2', False, '5004'))
+        ]
+        super(MultipleCalls, self).__init__(test_object, peers)
+        self.peer_by_node = {peer.node: peer for peer in peers}
         self.channels = set()
         self.live_channels = set()
         self.hungup = set()
@@ -73,32 +30,18 @@ class MultipleCalls:
         self.channel_nodes = {}
         self.outbound_responses = set()
         self.pending_originate_responses = {}
-        self.poll_call = None
-        self.verify_call = None
-        self.disconnect_call = None
         self.disconnect_index = 0
         self.pending_node = None
         self.verified = False
-        self.stopping = False
-        test_object.register_ami_observer(self.ami_connect)
 
-    def ami_connect(self, ami):
-        if ami.id != 0:
-            return
-
+    def register_events(self, ami):
         ami.registerEvent('Newchannel', self.new_channel)
         ami.registerEvent('NewCallerid', self.new_callerid)
         ami.registerEvent('Hangup', self.hangup)
         ami.registerEvent('OriginateResponse', self.originate_response)
+
+    def start(self, ami):
         try:
-            for address, callsign, inbound, node in (
-                    ('127.0.0.2', 'IN1', True, '5001'),
-                    ('127.0.0.3', 'IN2', True, '5002'),
-                    ('127.0.0.4', 'OUT1', False, '5003'),
-                    ('127.0.0.5', 'OUT2', False, '5004')):
-                peer = Peer(address, callsign, inbound, node)
-                self.peers.append(peer)
-                self.peer_by_node[node] = peer
             for peer in self.peers[:2]:
                 peer.send_sdes()
         except OSError as exc:
@@ -114,7 +57,7 @@ class MultipleCalls:
                 nowait=True)
             deferred.addErrback(self.originate_failed)
 
-        self.poll_call = reactor.callLater(0.05, self.poll_peers)
+        self.schedule('poll', POLL_INTERVAL, self.poll_peers)
 
     def originate_response(self, ami, event):
         channel = event.get('channel') or event.get('Channel', '')
@@ -153,7 +96,7 @@ class MultipleCalls:
         if channel.lower().startswith('tlb/'):
             self.channels.add(channel)
             self.live_channels.add(channel)
-            node = event.get('calleridnum') or event.get('CallerIDNum')
+            node = callerid_node(event)
             if node and node != '<unknown>' and not self.map_channel_node(channel, node):
                 return ami, event
             self.maybe_schedule_verification()
@@ -164,7 +107,7 @@ class MultipleCalls:
         if channel not in self.channels:
             return ami, event
 
-        node = event.get('calleridnum') or event.get('CallerIDNum')
+        node = callerid_node(event)
         if not node or node == '<unknown>':
             return ami, event
         if not self.map_channel_node(channel, node):
@@ -197,8 +140,8 @@ class MultipleCalls:
         if (len(self.channels) == EXPECTED_CALLS and
                 len(self.node_channels) == EXPECTED_CALLS and
                 self.outbound_responses == {'5003', '5004'} and
-                self.verify_call is None):
-            self.verify_call = reactor.callLater(0.5, self.verify_calls)
+                self.timers.get('verify') is None):
+            self.schedule('verify', 0.5, self.verify_calls)
 
     def hangup(self, ami, event):
         channel = event.get('channel', '')
@@ -224,39 +167,23 @@ class MultipleCalls:
                 else:
                     self.fail('TLB calls did not all disconnect cleanly')
             else:
-                self.disconnect_call = reactor.callLater(
-                    0.5, self.disconnect_next)
+                self.schedule('disconnect', 0.5, self.disconnect_next)
         return ami, event
 
-    def poll_peers(self):
-        self.poll_call = None
-        if self.stopping:
-            return
+    def poll_tick(self, now):
+        for peer in self.peers:
+            for packet in peer.receive():
+                if has_sdes(packet) and not peer.disconnected:
+                    peer.announced = True
+                    peer.active = True
 
-        now = reactor.seconds()
-        try:
-            for peer in self.peers:
-                while True:
-                    try:
-                        packet, _ = peer.control.recvfrom(2048)
-                    except BlockingIOError:
-                        break
-                    if has_sdes(packet) and not peer.disconnected:
-                        peer.announced = True
-                        peer.active = True
-
-                if (peer.active and not peer.disconnected and
-                        now - peer.last_heartbeat >= 0.25):
-                    peer.send_sdes()
-                    peer.last_heartbeat = now
-        except OSError as exc:
-            self.fail('TLB loopback peer I/O failed: %s' % exc)
-            return
-
-        self.poll_call = reactor.callLater(0.05, self.poll_peers)
+            if (peer.active and not peer.disconnected and
+                    now - peer.last_heartbeat >= HEARTBEAT_INTERVAL):
+                peer.send_sdes()
+                peer.last_heartbeat = now
 
     def verify_calls(self):
-        self.verify_call = None
+        self.timers['verify'] = None
         outbound_announced = all(peer.announced for peer in self.peers[2:])
         if (len(self.channels) != EXPECTED_CALLS or
                 len(self.live_channels) != EXPECTED_CALLS or
@@ -273,7 +200,7 @@ class MultipleCalls:
         self.disconnect_next()
 
     def disconnect_next(self):
-        self.disconnect_call = None
+        self.timers['disconnect'] = None
         if self.stopping:
             return
 
@@ -302,30 +229,3 @@ class MultipleCalls:
             peer.send_bye()
         except OSError as exc:
             self.fail('Could not disconnect TLB peer %s: %s' % (node, exc))
-
-    def finish(self):
-        if self.stopping:
-            return
-        self.stopping = True
-        self.test_object.set_passed(True)
-        self.cleanup()
-        self.test_object.stop_reactor()
-
-    def fail(self, message):
-        if self.stopping:
-            return
-        LOGGER.error(message)
-        self.stopping = True
-        self.test_object.set_passed(False)
-        self.cleanup()
-        self.test_object.stop_reactor()
-
-    def cleanup(self):
-        if self.poll_call and self.poll_call.active():
-            self.poll_call.cancel()
-        if self.verify_call and self.verify_call.active():
-            self.verify_call.cancel()
-        if self.disconnect_call and self.disconnect_call.active():
-            self.disconnect_call.cancel()
-        for peer in self.peers:
-            peer.close()
