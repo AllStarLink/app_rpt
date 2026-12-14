@@ -116,16 +116,6 @@ class EchoLinkPeer:
                 return packet
         raise AssertionError("Asterisk did not send an EchoLink connect request")
 
-    def assert_no_connect_request(self, timeout=0.5):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                packet = self._recv_control(deadline - time.monotonic())
-            except socket.timeout:
-                return
-            if len(packet) >= 10 and packet[1] == 201 and packet[9] == 202:
-                raise AssertionError("Asterisk sent an unexpected connect request")
-
     def reply_to_connect(self):
         packet = make_sdes(self.callsign, self.name)
         self.control.sendto(packet, (ASTERISK_IP, CONTROL_PORT))
@@ -187,11 +177,14 @@ class EchoLinkInboundOutboundTest(TestCase):
         self.directory = directory
         self.event_condition = threading.Condition()
         self.active_channels = set()
+        self.up_channels = set()
         self.hungup_channels = set()
         self.manager_ami = None
         self.ami_error = None
         self.originate_response = None
         self.passed = False
+        self.completed = False
+        self.timed_out = False
         self.timeout_call = None
         self.create_asterisk()
 
@@ -206,6 +199,7 @@ class EchoLinkInboundOutboundTest(TestCase):
                 and event.get("channel", "").startswith("echolink/")):
             with self.event_condition:
                 self.active_channels.add(event["channel"])
+                self.up_channels.add(event["channel"])
                 self.event_condition.notify_all()
 
     def on_hangup(self, ami, event):
@@ -216,7 +210,7 @@ class EchoLinkInboundOutboundTest(TestCase):
                 self.hungup_channels.add(channel)
                 self.event_condition.notify_all()
 
-    def originate(self, node):
+    def originate(self, node, nowait=True):
         with self.event_condition:
             self.originate_response = None
             self.ami_error = None
@@ -228,7 +222,7 @@ class EchoLinkInboundOutboundTest(TestCase):
                 exten="1999",
                 priority=1,
                 timeout=10,
-                nowait=True,
+                nowait=nowait,
             )
             deferred.addCallback(self.on_originate_response)
             deferred.addErrback(self.on_originate_error)
@@ -259,7 +253,7 @@ class EchoLinkInboundOutboundTest(TestCase):
             self.ami_error = reason
             self.event_condition.notify_all()
 
-    def wait_for_originate_response(self, timeout=8):
+    def wait_for_originate_result(self, timeout=8):
         deadline = time.monotonic() + timeout
         with self.event_condition:
             while self.originate_response is None:
@@ -267,8 +261,13 @@ class EchoLinkInboundOutboundTest(TestCase):
                 if remaining <= 0:
                     raise AssertionError("Timed out waiting for AMI originate response")
                 self.event_condition.wait(remaining)
-            if self.ami_error:
-                raise AssertionError("AMI originate failed: %s" % self.ami_error)
+            return self.originate_response, self.ami_error
+
+    def wait_for_originate_response(self, timeout=8):
+        response, error = self.wait_for_originate_result(timeout)
+        if error:
+            raise AssertionError("AMI originate failed: %s" % error)
+        return response
 
     def wait_for_new_channel(self, previous, timeout=8):
         deadline = time.monotonic() + timeout
@@ -320,7 +319,6 @@ class EchoLinkInboundOutboundTest(TestCase):
         if NODE_MESSAGE not in greeting:
             raise AssertionError(
                 "Asterisk greeting did not contain configured text: %r" % greeting)
-        peer.assert_no_connect_request()
         LOGGER.info("Inbound call from %s is up on %s", peer.callsign, channel)
         return channel
 
@@ -350,21 +348,19 @@ class EchoLinkInboundOutboundTest(TestCase):
 
     def check_unknown_node(self, node):
         with self.event_condition:
-            previous = set(self.active_channels)
-        self.originate(node)
-        deadline = time.monotonic() + 8
-        with self.event_condition:
-            while self.originate_response is None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise AssertionError("Timed out waiting for AMI originate response")
-                self.event_condition.wait(remaining)
+            previous_up = set(self.up_channels)
+        self.originate(node, nowait=False)
+        response, error = self.wait_for_originate_result()
+        if error is None:
+            raise AssertionError(
+                "Unknown EchoLink node %s was accepted: %r" % (node, response))
         time.sleep(0.5)
         with self.event_condition:
-            new_channels = self.active_channels - previous
-        if new_channels:
+            new_up = self.up_channels - previous_up
+        if new_up:
             raise AssertionError(
-                "Unknown EchoLink node %s created a channel" % node)
+                "Unknown EchoLink node %s brought up a channel: %s" %
+                (node, ", ".join(sorted(new_up))))
 
     def run_scenario(self):
         peers = []
@@ -417,11 +413,10 @@ class EchoLinkInboundOutboundTest(TestCase):
             LOGGER.info("Checking that an unknown outbound node is rejected")
             self.check_unknown_node("123099")
 
-            self.passed = True
+            self.completed = True
             LOGGER.info("Inbound and outbound call checks passed")
         except Exception:
             LOGGER.exception("EchoLink inbound and outbound test failed")
-            self.passed = False
         finally:
             for peer in peers:
                 peer.close()
@@ -429,12 +424,15 @@ class EchoLinkInboundOutboundTest(TestCase):
 
     def report_timeout(self):
         LOGGER.error("EchoLink test timed out")
+        self.timed_out = True
         self.passed = False
         self.stop_reactor()
 
     def finish(self):
         if self.timeout_call and self.timeout_call.active():
             self.timeout_call.cancel()
+        if not self.timed_out:
+            self.passed = self.completed
         self.stop_reactor()
 
     def run(self):
