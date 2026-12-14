@@ -40,6 +40,7 @@ jobs:
           /asl3-asterisk/build-asl3 -t source build install
 
       - name: Run tests
+        id: run-tests
         run: |
           cd /usr/src/testsuite
           ./runtests.py -t tests/apps/rpt
