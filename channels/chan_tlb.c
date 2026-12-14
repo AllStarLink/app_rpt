@@ -1494,6 +1494,7 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 	int n, m;
 	struct TLB_rxqtlb *qptlb;
 	struct TLB_textq *textq;
+	struct ast_channel *hangup_chan = NULL;
 	char buf[RTPBUF_SIZE + AST_FRIENDLY_OFFSET];
 
 	if (frame->frametype != AST_FRAME_VOICE) {
@@ -1671,7 +1672,7 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 	instp->TLB_node_test.port = 0;
 	twalk(TLB_node_list, send_heartbeat);
 	if (instp->TLB_node_test.ip[0] != '\0') {
-		if (find_delete(&instp->TLB_node_test, NULL)) {
+		if (find_delete(&instp->TLB_node_test, &hangup_chan)) {
 			bye_length = rtcp_make_bye(bye, sizeof(bye), "rtcp timeout");
 			sin.sin_family = AF_INET;
 			sin.sin_addr.s_addr = inet_addr(instp->TLB_node_test.ip);
@@ -1686,6 +1687,10 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 	}
 	ast_mutex_unlock(&instp->lock);
 	ast_mutex_unlock(&p->lock);
+	if (hangup_chan) {
+		ast_softhangup(hangup_chan, AST_SOFTHANGUP_DEV);
+		ast_channel_unref(hangup_chan);
+	}
 	return 0;
 }
 
