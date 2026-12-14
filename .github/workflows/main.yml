@@ -45,9 +45,9 @@ jobs:
           ./runtests.py -t tests/apps/rpt
 
       - name: Collect testsuite logs
-        if: always()
+        if: failure() && steps.run-tests.outcome == 'failure'
         run: |
-          if failure() && steps.run-tests.outcome == 'failure' && [ -d /tmp/asterisk-testsuite ]; then
+          if [ -d /tmp/asterisk-testsuite ]; then
             mkdir -p "$GITHUB_WORKSPACE/testsuite-logs"
             find /var/tmp/asterisk-testsuite /usr/src/testsuite/logs -maxdepth 6 2>/dev/null || true
             tar -czhf "$GITHUB_WORKSPACE/testsuite-logs/asterisk-testsuite.tar.gz" \
