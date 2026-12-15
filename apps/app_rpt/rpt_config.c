@@ -609,7 +609,34 @@ static int node_lookup_bydns(const char *node, char *nodedata, size_t nodedatale
 	return 0;
 }
 
-int node_lookup(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodedatalength, int wilds)
+static int node_lookup_bydns_cached(const char *node, char *nodedata, size_t nodedatalength, struct rpt_node_lookup_cache *cache)
+{
+	int result;
+
+	if (!cache || strlen(node) >= sizeof(cache->node)) {
+		return node_lookup_bydns(node, nodedata, nodedatalength);
+	}
+
+	if (cache->dns_lookup_attempted && !strcmp(cache->node, node)) {
+		if (!cache->dns_lookup_result) {
+			ast_copy_string(nodedata, cache->nodedata, nodedatalength);
+		}
+		return cache->dns_lookup_result;
+	}
+
+	result = node_lookup_bydns(node, cache->nodedata, sizeof(cache->nodedata));
+	ast_copy_string(cache->node, node, sizeof(cache->node));
+	cache->dns_lookup_result = result;
+	cache->dns_lookup_attempted = 1;
+	if (!result) {
+		ast_copy_string(nodedata, cache->nodedata, nodedatalength);
+	}
+
+	return result;
+}
+
+static int node_lookup_internal(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodedatalength, int wilds,
+	struct rpt_node_lookup_cache *cache)
 {
 	const char *val;
 	int longestnode, i, j, found = 0;
@@ -642,7 +669,7 @@ int node_lookup(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodeda
 
 	/* try to look up the node using dns */
 	if (rpt_node_lookup_method == LOOKUP_BOTH || rpt_node_lookup_method == LOOKUP_DNS) {
-		if (!node_lookup_bydns(digitbuf, nodedata, nodedatalength)) {
+		if (!node_lookup_bydns_cached(digitbuf, nodedata, nodedatalength, cache)) {
 			ast_debug(4, "Resolved by DNS: node %s to %s\n", digitbuf, nodedata);
 			return 0;
 		}
@@ -711,6 +738,17 @@ int node_lookup(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodeda
 	}
 
 	return (found ? 0 : -1);
+}
+
+int node_lookup(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodedatalength, int wilds)
+{
+	return node_lookup_internal(myrpt, digitbuf, nodedata, nodedatalength, wilds, NULL);
+}
+
+int node_lookup_with_cache(struct rpt *myrpt, char *digitbuf, char *nodedata, size_t nodedatalength, int wilds,
+	struct rpt_node_lookup_cache *cache)
+{
+	return node_lookup_internal(myrpt, digitbuf, nodedata, nodedatalength, wilds, cache);
 }
 
 int forward_node_lookup(char *digitbuf, struct ast_config *cfg, char *nodedata, size_t nodedatalength)
