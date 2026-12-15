@@ -81,6 +81,18 @@
 
 static i16 pmrChanIndex = 0; /* count of created pmr instances */
 
+static void *xpmr_calloc(size_t nmemb, size_t size)
+{
+	void *p = ast_calloc(nmemb, size);
+
+	if (!p) {
+		ast_log(LOG_ERROR, "xpmr: memory allocation failed (%zu x %zu)\n", nmemb, size);
+	}
+	return p;
+}
+
+i16 destroyPmrSps(t_pmr_sps *pSps);
+
 #if (DTX_PROG == 1) || XPMR_PPTP == 1
 static int ppdrvdev = 0;
 #endif
@@ -161,20 +173,23 @@ i16 string_parse(char *src, char **dest, char ***ptrs)
 {
 	char *p, *pd;
 	char *ptstr[1000];
+	char **new_ptrs = NULL;
 	i16 i, slen, numsub;
 
 	TRACEJ(2, "string_parse(%s)\n", src);
 
+	if (!src) {
+		src = "";
+	}
 	slen = strlen(src);
 	TRACEJ(2, " source len = %i\n", slen);
 
-	pd = *dest;
-	if (pd) {
-		ast_free(pd);
+	/* Allocate the replacement string first; leave the prior table intact on failure. */
+	pd = xpmr_calloc(slen + 1, 1);
+	if (!pd) {
+		return -1;
 	}
-	pd = ast_calloc(slen + 1, 1);
 	memcpy(pd, src, slen);
-	*dest = pd;
 
 	p = 0;
 	numsub = 0;
@@ -195,14 +210,26 @@ i16 string_parse(char *src, char **dest, char ***ptrs)
 		TRACEJ(5, " ptstr[%i] = %p %s\n", i, ptstr[i], ptstr[i]);
 	}
 
+	if (numsub > 0) {
+		new_ptrs = xpmr_calloc(numsub, sizeof(char *));
+		if (!new_ptrs) {
+			ast_free(pd);
+			return -1;
+		}
+		for (i = 0; i < numsub; i++) {
+			new_ptrs[i] = ptstr[i];
+			TRACEJ(5, " %i = %s\n", i, new_ptrs[i]);
+		}
+	}
+
+	if (*dest) {
+		ast_free(*dest);
+	}
 	if (*ptrs) {
 		ast_free(*ptrs);
 	}
-	*ptrs = ast_calloc(numsub, sizeof(char *));
-	for (i = 0; i < numsub; i++) {
-		(*ptrs)[i] = ptstr[i];
-		TRACEJ(5, " %i = %s\n", i, (*ptrs)[i]);
-	}
+	*dest = pd;
+	*ptrs = new_ptrs;
 	TRACEJ(5, "string_parse()=%i\n\n", numsub);
 
 	return numsub;
@@ -216,7 +243,7 @@ i16 string_parse(char *src, char **dest, char ***ptrs)
 */
 i16 code_string_parse(t_pmr_chan *pChan)
 {
-	i16 i, ii, hit, ti;
+	i16 i, ti;
 	char *p;
 	float f, maxctcsstxfreq;
 
@@ -230,6 +257,160 @@ i16 code_string_parse(t_pmr_chan *pChan)
 
 	maxctcssindex = CTCSS_NULL;
 	maxctcsstxfreq = CTCSS_NULL;
+
+	TRACEF(1, "code_string_parse(%i) 05\n", 0);
+
+	/*
+	 * Parse and allocate replacement FIR histories before mutating the live
+	 * channel so a failed live reconfig leaves the previous state intact.
+	 */
+	{
+		char *new_rx_str = NULL;
+		char **new_rx_code = NULL;
+		char *new_tx_str = NULL;
+		char **new_tx_code = NULL;
+		i16 numrx;
+		i16 numtx;
+		t_pmr_sps *tx_sps = pChan->spsTxLsdLpf;
+		t_pmr_sps *rx_sps = pChan->spsRxLsd;
+		void *new_tx_x = NULL;
+		void *new_rx_x = NULL;
+		i16 tx_ncoef, tx_nx, tx_size_x, tx_size_coef;
+		i16 rx_ncoef, rx_nx, rx_size_x, rx_size_coef;
+		void *tx_coef;
+		void *rx_coef;
+		i32 tx_calcAdjust;
+		i32 rx_calcAdjust;
+		i16 rx_high = 0;
+		i16 thresh_idx;
+		float scan_f;
+		i16 scan_i;
+
+		if (!tx_sps || !rx_sps) {
+			return -1;
+		}
+
+		numrx = string_parse(pChan->pRxCodeSrc, &new_rx_str, &new_rx_code);
+		if (numrx < 0) {
+			return -1;
+		}
+		numtx = string_parse(pChan->pTxCodeSrc, &new_tx_str, &new_tx_code);
+		if (numtx < 0) {
+			ast_free(new_rx_str);
+			ast_free(new_rx_code);
+			return -1;
+		}
+
+		/* Derive filter cutoffs from the staged lists before any live mutation. */
+		thresh_idx = CtcssFreqIndex(203.5);
+		for (scan_i = 0; scan_i < numrx; scan_i++) {
+			if (!new_rx_code[scan_i]) {
+				continue;
+			}
+			if (sscanf(new_rx_code[scan_i], N_FMT(f), &scan_f) == 1) {
+				i16 ri = CtcssFreqIndex(scan_f);
+
+				if (ri > CTCSS_NULL && ri >= thresh_idx) {
+					rx_high = 1;
+				}
+			}
+		}
+		for (scan_i = 0; scan_i < numtx; scan_i++) {
+			if (!new_tx_code[scan_i]) {
+				continue;
+			}
+			if (sscanf(new_tx_code[scan_i], N_FMT(f), &scan_f) == 1) {
+				if (CtcssFreqIndex(scan_f) > CTCSS_NULL && scan_f > maxctcsstxfreq) {
+					maxctcsstxfreq = scan_f;
+				}
+			}
+		}
+		if (pChan->pTxCodeDefault && sscanf(pChan->pTxCodeDefault, N_FMT(f), &scan_f) == 1) {
+			if (CtcssFreqIndex(scan_f) > CTCSS_NULL && scan_f > maxctcsstxfreq) {
+				maxctcsstxfreq = scan_f;
+			}
+		}
+
+		if (maxctcsstxfreq > 203.5) {
+			tx_ncoef = taps_fir_lpf_250_9_66;
+			tx_size_coef = 2;
+			tx_coef = (void *) coef_fir_lpf_250_9_66;
+			tx_nx = taps_fir_lpf_250_9_66;
+			tx_size_x = 2;
+			tx_calcAdjust = gain_fir_lpf_250_9_66;
+		} else {
+			tx_ncoef = taps_fir_lpf_215_9_88;
+			tx_size_coef = 2;
+			tx_coef = (void *) coef_fir_lpf_215_9_88;
+			tx_nx = taps_fir_lpf_215_9_88;
+			tx_size_x = 2;
+			tx_calcAdjust = gain_fir_lpf_215_9_88;
+		}
+		if (rx_high) {
+			rx_ncoef = taps_fir_lpf_250_9_66;
+			rx_size_coef = 2;
+			rx_coef = (void *) coef_fir_lpf_250_9_66;
+			rx_nx = taps_fir_lpf_250_9_66;
+			rx_size_x = 2;
+			rx_calcAdjust = gain_fir_lpf_250_9_66;
+		} else {
+			rx_ncoef = taps_fir_lpf_215_9_88;
+			rx_size_coef = 2;
+			rx_coef = (void *) coef_fir_lpf_215_9_88;
+			rx_nx = taps_fir_lpf_215_9_88;
+			rx_size_x = 2;
+			rx_calcAdjust = gain_fir_lpf_215_9_88;
+		}
+
+		new_tx_x = xpmr_calloc(tx_nx, tx_size_x);
+		if (!new_tx_x) {
+			ast_free(new_rx_str);
+			ast_free(new_rx_code);
+			ast_free(new_tx_str);
+			ast_free(new_tx_code);
+			return -1;
+		}
+		new_rx_x = xpmr_calloc(rx_nx, rx_size_x);
+		if (!new_rx_x) {
+			ast_free(new_tx_x);
+			ast_free(new_rx_str);
+			ast_free(new_rx_code);
+			ast_free(new_tx_str);
+			ast_free(new_tx_code);
+			return -1;
+		}
+
+		/* Commit staged lists and filters together. */
+		ast_free(pChan->pRxCodeStr);
+		ast_free(pChan->pRxCode);
+		ast_free(pChan->pTxCodeStr);
+		ast_free(pChan->pTxCode);
+		pChan->pRxCodeStr = new_rx_str;
+		pChan->pRxCode = new_rx_code;
+		pChan->pTxCodeStr = new_tx_str;
+		pChan->pTxCode = new_tx_code;
+		pChan->numrxcodes = numrx;
+		pChan->numtxcodes = numtx;
+
+		ast_free(tx_sps->x);
+		tx_sps->x = new_tx_x;
+		tx_sps->ncoef = tx_ncoef;
+		tx_sps->size_coef = tx_size_coef;
+		tx_sps->coef = tx_coef;
+		tx_sps->nx = tx_nx;
+		tx_sps->size_x = tx_size_x;
+		tx_sps->calcAdjust = tx_calcAdjust;
+
+		ast_free(rx_sps->x);
+		rx_sps->x = new_rx_x;
+		rx_sps->ncoef = rx_ncoef;
+		rx_sps->size_coef = rx_size_coef;
+		rx_sps->coef = rx_coef;
+		rx_sps->nx = rx_nx;
+		rx_sps->size_x = rx_size_x;
+		rx_sps->calcAdjust = rx_calcAdjust;
+	}
+
 	pChan->txctcssdefault_index = CTCSS_NULL;
 	pChan->txctcssdefault_value = CTCSS_NULL;
 
@@ -244,11 +425,6 @@ i16 code_string_parse(t_pmr_chan *pChan)
 		pChan->spsLsdGen->enabled = 0;
 		pChan->spsLsdGen->state = 0;
 	}
-
-	TRACEF(1, "code_string_parse(%i) 05\n", 0);
-
-	pChan->numrxcodes = string_parse(pChan->pRxCodeSrc, &(pChan->pRxCodeStr), &(pChan->pRxCode));
-	pChan->numtxcodes = string_parse(pChan->pTxCodeSrc, &(pChan->pTxCodeStr), &(pChan->pTxCode));
 
 	if (pChan->numrxcodes != pChan->numtxcodes) {
 		ast_log(LOG_ERROR, "numrxcodes != numtxcodes \n");
@@ -388,84 +564,19 @@ i16 code_string_parse(t_pmr_chan *pChan)
 		}
 	}
 
-	/* set x for maximum length and just change pointers */
-	TRACEF(1, "code_string_parse() Filter Config \n");
-	pSps = pChan->spsTxLsdLpf;
-	if (pSps->x) {
-		ast_free(pSps->x);
-	}
-	if (maxctcsstxfreq > 203.5) {
-		pSps->ncoef = taps_fir_lpf_250_9_66;
-		pSps->size_coef = 2;
-		pSps->coef = (void *) coef_fir_lpf_250_9_66;
-		pSps->nx = taps_fir_lpf_250_9_66;
-		pSps->size_x = 2;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
-		if (pSps->x == NULL) {
-			; /* XXX do something here */
-		}
-		pSps->calcAdjust = gain_fir_lpf_250_9_66;
-		TRACEF(1, "code_string_parse() Tx Filter Freq High\n");
-	} else {
-		pSps->ncoef = taps_fir_lpf_215_9_88;
-		pSps->size_coef = 2;
-		pSps->coef = (void *) coef_fir_lpf_215_9_88;
-		pSps->nx = taps_fir_lpf_215_9_88;
-		pSps->size_x = 2;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
-		if (pSps->x == NULL) {
-			; /* XXX do something here */
-		}
-		pSps->calcAdjust = gain_fir_lpf_215_9_88;
-		TRACEF(1, "code_string_parse() Tx Filter Freq Low\n");
-	}
-
-	/* CTCSS Rx Decoder Low Pass Filter */
-	hit = 0;
-	ii = CtcssFreqIndex(203.5);
-	for (i = ii; i < CTCSS_NUM_CODES; i++) {
-		if (pChan->rxCtcssMap[i] > CTCSS_NULL) {
-			hit = 1;
-		}
-	}
-
+	/* Filters were staged and installed before decoder maps were rebuilt. */
+	TRACEF(1, "code_string_parse() Filter Config committed\n");
 	pSps = pChan->spsRxLsd;
-	if (pSps->x) {
-		ast_free(pSps->x);
-	}
-
-	if (hit) {
-		pSps->ncoef = taps_fir_lpf_250_9_66;
-		pSps->size_coef = 2;
-		pSps->coef = (void *) coef_fir_lpf_250_9_66;
-		pSps->nx = taps_fir_lpf_250_9_66;
-		pSps->size_x = 2;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
-		if (pSps->x == NULL) {
-			; /* XXX do something here */
-		}
-		pSps->calcAdjust = gain_fir_lpf_250_9_66;
-		TRACEF(1, "code_string_parse() Rx Filter Freq High\n");
-	} else {
-		pSps->ncoef = taps_fir_lpf_215_9_88;
-		pSps->size_coef = 2;
-		pSps->coef = (void *) coef_fir_lpf_215_9_88;
-		pSps->nx = taps_fir_lpf_215_9_88;
-		pSps->size_x = 2;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
-		if (pSps->x == NULL) {
-			; /* XXX do something here */
-		}
-		pSps->calcAdjust = gain_fir_lpf_215_9_88;
-		TRACEF(1, "code_string_parse() Rx Filter Freq Low\n");
-	}
-
 	if (pChan->b.ctcssRxEnable || pChan->b.dcsRxEnable || pChan->b.lmrRxEnable) {
 		pChan->rxCenterSlicerEnable = 1;
-		pSps->enabled = 1;
+		if (pSps) {
+			pSps->enabled = 1;
+		}
 	} else {
 		pChan->rxCenterSlicerEnable = 0;
-		pSps->enabled = 0;
+		if (pSps) {
+			pSps->enabled = 0;
+		}
 	}
 
 #if XPMR_DEBUG0 == 1
@@ -1644,9 +1755,8 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 	TRACEJ(1, "createPmrChannel(%p,%i)\n", tChan, numSamples);
 
-	pChan = (t_pmr_chan *) ast_calloc(sizeof(t_pmr_chan), 1);
+	pChan = (t_pmr_chan *) xpmr_calloc(sizeof(t_pmr_chan), 1);
 	if (pChan == NULL) {
-		ast_log(LOG_ERROR, "createPmrChannel() failed\n");
 		return NULL;
 	}
 
@@ -1657,7 +1767,10 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pChan->index = pmrChanIndex++;
 	pChan->nSamplesTx = pChan->nSamplesRx = numSamples;
 
-	pDecCtcss = (t_dec_ctcss *) ast_calloc(sizeof(t_dec_ctcss), 1);
+	pDecCtcss = (t_dec_ctcss *) xpmr_calloc(sizeof(t_dec_ctcss), 1);
+	if (!pDecCtcss) {
+		goto create_fail;
+	}
 	pChan->rxCtcss = pDecCtcss;
 	pChan->rxctcssfreq[0] = 0;
 
@@ -1791,77 +1904,202 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 	pChan->dd.option = 9;
 	dedrift(pChan);
+	if (!pChan->dd.buff) {
+		goto create_fail;
+	}
 
 	pChan->lastrxdecode = CTCSS_NULL;
 
 	TRACEF(1, "calloc buffers \n");
 
-	pChan->pRxDemod = ast_calloc(numSamples, 2);
-	pChan->pRxNoise = ast_calloc(numSamples, 2);
-	pChan->pRxBase = ast_calloc(numSamples, 2);
-	pChan->pRxHpf = ast_calloc(numSamples, 2);
-	pChan->pRxLsd = ast_calloc(numSamples, 2);
-	pChan->pRxSpeaker = ast_calloc(numSamples, 2);
-	pChan->pRxCtcss = ast_calloc(numSamples, 2);
-	pChan->pRxDcTrack = ast_calloc(numSamples, 2);
-	pChan->pRxLsdLimit = ast_calloc(numSamples, 2);
+	pChan->pRxDemod = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxDemod) {
+		goto create_fail;
+	}
+	pChan->pRxNoise = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxNoise) {
+		goto create_fail;
+	}
+	pChan->pRxBase = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxBase) {
+		goto create_fail;
+	}
+	pChan->pRxHpf = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxHpf) {
+		goto create_fail;
+	}
+	pChan->pRxLsd = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxLsd) {
+		goto create_fail;
+	}
+	pChan->pRxSpeaker = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxSpeaker) {
+		goto create_fail;
+	}
+	pChan->pRxCtcss = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxCtcss) {
+		goto create_fail;
+	}
+	pChan->pRxDcTrack = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxDcTrack) {
+		goto create_fail;
+	}
+	pChan->pRxLsdLimit = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxLsdLimit) {
+		goto create_fail;
+	}
 
-	pChan->pTxInput = ast_calloc(numSamples, 2);
-	pChan->pTxBase = ast_calloc(numSamples, 2);
-	pChan->pTxHpf = ast_calloc(numSamples, 2);
-	pChan->pTxPreEmp = ast_calloc(numSamples, 2);
-	pChan->pTxLimiter = ast_calloc(numSamples, 2);
-	pChan->pTxLsd = ast_calloc(numSamples, 2);
-	pChan->pTxLsdLpf = ast_calloc(numSamples, 2);
-	pChan->pTxComposite = ast_calloc(numSamples, 2);
-	pChan->pSigGen0 = ast_calloc(numSamples, 2);
-	pChan->pSigGen1 = ast_calloc(numSamples, 2);
+	pChan->pTxInput = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxInput) {
+		goto create_fail;
+	}
+	pChan->pTxBase = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxBase) {
+		goto create_fail;
+	}
+	pChan->pTxHpf = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxHpf) {
+		goto create_fail;
+	}
+	pChan->pTxPreEmp = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxPreEmp) {
+		goto create_fail;
+	}
+	pChan->pTxLimiter = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxLimiter) {
+		goto create_fail;
+	}
+	pChan->pTxLsd = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxLsd) {
+		goto create_fail;
+	}
+	pChan->pTxLsdLpf = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxLsdLpf) {
+		goto create_fail;
+	}
+	pChan->pTxComposite = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTxComposite) {
+		goto create_fail;
+	}
+	pChan->pSigGen0 = xpmr_calloc(numSamples, 2);
+	if (!pChan->pSigGen0) {
+		goto create_fail;
+	}
+	pChan->pSigGen1 = xpmr_calloc(numSamples, 2);
+	if (!pChan->pSigGen1) {
+		goto create_fail;
+	}
 
-	pChan->prxMeasure = ast_calloc(numSamples, 2);
+	pChan->prxMeasure = xpmr_calloc(numSamples, 2);
+	if (!pChan->prxMeasure) {
+		goto create_fail;
+	}
 
-	pChan->pTxOut = ast_calloc(numSamples, 2 * 2 * 6); /* output buffer */
-
+	pChan->pTxOut = xpmr_calloc(numSamples, 2 * 2 * 6); /* output buffer */
+	if (!pChan->pTxOut) {
+		goto create_fail;
+	}
 #ifdef HAVE_XPMRX
-	pChan->pLsdEnc = ast_calloc(sizeof(t_encLsd), 1);
+	pChan->pLsdEnc = xpmr_calloc(sizeof(t_encLsd), 1);
+	if (!pChan->pLsdEnc) {
+		goto create_fail;
+	}
 #endif
 
 #if XPMR_DEBUG0 == 1
 	TRACEF(1, "configure tracing\n");
 
-	pChan->pTstTxOut = ast_calloc(numSamples, 2);
-	pChan->pRxLsdCen = ast_calloc(numSamples, 2);
-	pChan->prxDebug0 = ast_calloc(numSamples, 2);
-	pChan->prxDebug1 = ast_calloc(numSamples, 2);
-	pChan->prxDebug2 = ast_calloc(numSamples, 2);
-	pChan->prxDebug3 = ast_calloc(numSamples, 2);
-	pChan->ptxDebug0 = ast_calloc(numSamples, 2);
-	pChan->ptxDebug1 = ast_calloc(numSamples, 2);
-	pChan->ptxDebug2 = ast_calloc(numSamples, 2);
-	pChan->ptxDebug3 = ast_calloc(numSamples, 2);
-	pChan->pNull = ast_calloc(numSamples, 2);
+	pChan->pTstTxOut = xpmr_calloc(numSamples, 2);
+	if (!pChan->pTstTxOut) {
+		goto create_fail;
+	}
+	pChan->pRxLsdCen = xpmr_calloc(numSamples, 2);
+	if (!pChan->pRxLsdCen) {
+		goto create_fail;
+	}
+	pChan->prxDebug0 = xpmr_calloc(numSamples, 2);
+	if (!pChan->prxDebug0) {
+		goto create_fail;
+	}
+	pChan->prxDebug1 = xpmr_calloc(numSamples, 2);
+	if (!pChan->prxDebug1) {
+		goto create_fail;
+	}
+	pChan->prxDebug2 = xpmr_calloc(numSamples, 2);
+	if (!pChan->prxDebug2) {
+		goto create_fail;
+	}
+	pChan->prxDebug3 = xpmr_calloc(numSamples, 2);
+	if (!pChan->prxDebug3) {
+		goto create_fail;
+	}
+	pChan->ptxDebug0 = xpmr_calloc(numSamples, 2);
+	if (!pChan->ptxDebug0) {
+		goto create_fail;
+	}
+	pChan->ptxDebug1 = xpmr_calloc(numSamples, 2);
+	if (!pChan->ptxDebug1) {
+		goto create_fail;
+	}
+	pChan->ptxDebug2 = xpmr_calloc(numSamples, 2);
+	if (!pChan->ptxDebug2) {
+		goto create_fail;
+	}
+	pChan->ptxDebug3 = xpmr_calloc(numSamples, 2);
+	if (!pChan->ptxDebug3) {
+		goto create_fail;
+	}
+	pChan->pNull = xpmr_calloc(numSamples, 2);
+	if (!pChan->pNull) {
+		goto create_fail;
+	}
 
 	for (i = 0; i < numSamples; i++) {
 		pChan->pNull[i] = ((i % (numSamples / 2)) * 8000) - 4000;
 	}
 
-	pChan->rxCtcss->pDebug0 = ast_calloc(numSamples, 2);
-	pChan->rxCtcss->pDebug1 = ast_calloc(numSamples, 2);
-	pChan->rxCtcss->pDebug2 = ast_calloc(numSamples, 2);
-	pChan->rxCtcss->pDebug3 = ast_calloc(numSamples, 2);
-
+	pChan->rxCtcss->pDebug0 = xpmr_calloc(numSamples, 2);
+	if (!pChan->rxCtcss->pDebug0) {
+		goto create_fail;
+	}
+	pChan->rxCtcss->pDebug1 = xpmr_calloc(numSamples, 2);
+	if (!pChan->rxCtcss->pDebug1) {
+		goto create_fail;
+	}
+	pChan->rxCtcss->pDebug2 = xpmr_calloc(numSamples, 2);
+	if (!pChan->rxCtcss->pDebug2) {
+		goto create_fail;
+	}
+	pChan->rxCtcss->pDebug3 = xpmr_calloc(numSamples, 2);
+	if (!pChan->rxCtcss->pDebug3) {
+		goto create_fail;
+	}
 	for (i = 0; i < CTCSS_NUM_CODES; i++) {
-		pChan->rxCtcss->tdet[i].pDebug0 = ast_calloc(numSamples, 2);
-		pChan->rxCtcss->tdet[i].pDebug1 = ast_calloc(numSamples, 2);
-		pChan->rxCtcss->tdet[i].pDebug2 = ast_calloc(numSamples, 2);
-		pChan->rxCtcss->tdet[i].pDebug3 = ast_calloc(numSamples, 2);
+		pChan->rxCtcss->tdet[i].pDebug0 = xpmr_calloc(numSamples, 2);
+		pChan->rxCtcss->tdet[i].pDebug1 = xpmr_calloc(numSamples, 2);
+		pChan->rxCtcss->tdet[i].pDebug2 = xpmr_calloc(numSamples, 2);
+		pChan->rxCtcss->tdet[i].pDebug3 = xpmr_calloc(numSamples, 2);
+		if (!pChan->rxCtcss->tdet[i].pDebug0 || !pChan->rxCtcss->tdet[i].pDebug1 || !pChan->rxCtcss->tdet[i].pDebug2 ||
+			!pChan->rxCtcss->tdet[i].pDebug3) {
+			goto create_fail;
+		}
 	}
 
 	/* buffer, 2 bytes per sample, and 16 channels */
-	pChan->prxDebug = ast_calloc(numSamples * 16, 2);
-	pChan->ptxDebug = ast_calloc(numSamples * 16, 2);
+	pChan->prxDebug = xpmr_calloc(numSamples * 16, 2);
+	if (!pChan->prxDebug) {
+		goto create_fail;
+	}
+	pChan->ptxDebug = xpmr_calloc(numSamples * 16, 2);
+	if (!pChan->ptxDebug) {
+		goto create_fail;
+	}
 
 	/* TSCOPE CONFIGURATION SETSCOPE configure debug traces and sources for each channel of the output */
-	pChan->sdbg = (t_sdbg *) ast_calloc(sizeof(t_sdbg), 1);
+	pChan->sdbg = (t_sdbg *) xpmr_calloc(sizeof(t_sdbg), 1);
+	if (!pChan->sdbg) {
+		goto create_fail;
+	}
 
 	for (i = 0; i < XPMR_DEBUG_CHANS; i++) {
 		pChan->sdbg->trace[i] = -1;
@@ -1980,7 +2218,11 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 #ifdef XPMRX_H
 	/* LSD GENERATOR */
-	pSps = pChan->spsLsdGen = createPmrSps(pChan);
+	pSps = createPmrSps(pChan);
+	if (!pSps) {
+		goto create_fail;
+	}
+	pChan->spsLsdGen = pSps;
 	pSps->source = NULL;
 	pSps->sink = pChan->pTxLsd;
 	pSps->numChanOut = 1;
@@ -1995,7 +2237,11 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 #endif
 
 	/* General Purpose Function Generator */
-	pSps = pChan->spsSigGen1 = createPmrSps(pChan);
+	pSps = createPmrSps(pChan);
+	if (!pSps) {
+		goto create_fail;
+	}
+	pChan->spsSigGen1 = pSps;
 	pSps->sink = pChan->pSigGen1;
 	pSps->numChanOut = 1;
 	pSps->selChanOut = 0;
@@ -2010,7 +2256,11 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->enabled = 0;
 
 	/* CTCSS ENCODER */
-	pSps = pChan->spsSigGen0 = createPmrSps(pChan);
+	pSps = createPmrSps(pChan);
+	if (!pSps) {
+		goto create_fail;
+	}
+	pChan->spsSigGen0 = pSps;
 	pSps->sink = pChan->pTxLsd;
 	pSps->sigProc = SigGen;
 	pSps->numChanOut = 1;
@@ -2025,7 +2275,11 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->enabled = 0;
 
 	/* Tx LSD Low Pass Filter */
-	pSps = pChan->spsTxLsdLpf = createPmrSps(pChan);
+	pSps = createPmrSps(pChan);
+	if (!pSps) {
+		goto create_fail;
+	}
+	pChan->spsTxLsdLpf = pSps;
 	pSps->source = pChan->pTxLsd;
 	pSps->sink = pChan->pTxLsdLpf;
 	pSps->sigProc = pmr_gp_fir;
@@ -2044,9 +2298,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->coef = (void *) coef_fir_lpf_215_9_88;
 	pSps->nx = taps_fir_lpf_215_9_88;
 	pSps->size_x = 2;
-	pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+	pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 	if (pSps->x == NULL) {
-		; /* XXX do something here */
+		goto create_fail;
 	}
 	pSps->calcAdjust = gain_fir_lpf_215_9_88;
 
@@ -2060,7 +2314,11 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps = NULL;
 
 	/* allocate space for first sps and set pointers */
-	pSps = pChan->spsRx = createPmrSps(pChan);
+	pSps = createPmrSps(pChan);
+	if (!pSps) {
+		goto create_fail;
+	}
+	pChan->spsRx = pSps;
 	pSps->source = NULL; /* set when called */
 	pSps->sink = pChan->pRxBase;
 	pSps->sigProc = pmr_rx_frontend;
@@ -2073,9 +2331,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->coef = (void *) fir_rxlpf[pChan->rxlpf].coefs;
 	pSps->nx = fir_rxlpf[pChan->rxlpf].taps;
 	pSps->size_x = 2;
-	pSps->x = ast_calloc(pSps->nx, pSps->size_coef);
+	pSps->x = xpmr_calloc(pSps->nx, pSps->size_coef);
 	if (pSps->x == NULL) {
-		; /* XXX do something here */
+		goto create_fail;
 	}
 	pSps->calcAdjust = (fir_rxlpf[pChan->rxlpf].gain * 256) / 0x0100;
 	pSps->outputGain = (1.0 * M_Q8);
@@ -2091,7 +2349,14 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 	/* allocate space for next sps and set pointers */
 	/* Rx SubAudible Decoder Low Pass Filter */
-	pSps = pChan->spsRxLsd = pSps->nextSps = createPmrSps(pChan);
+	{
+		t_pmr_sps *next_sps = createPmrSps(pChan);
+		if (!next_sps) {
+			goto create_fail;
+		}
+		pSps = pSps->nextSps = next_sps;
+		pChan->spsRxLsd = pSps;
+	}
 	pSps->source = pChan->pRxBase;
 	pSps->sink = pChan->pRxLsd;
 	pSps->sigProc = pmr_gp_fir;
@@ -2108,9 +2373,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->coef = (void *) coef_fir_lpf_215_9_88;
 	pSps->nx = taps_fir_lpf_215_9_88;
 	pSps->size_x = 2;
-	pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+	pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 	if (pSps->x == NULL) {
-		; /* XXX do something here */
+		goto create_fail;
 	}
 	pSps->calcAdjust = gain_fir_lpf_215_9_88;
 
@@ -2120,7 +2385,14 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pChan->prxCtcssAdjust = &(pSps->outputGain);
 
 	/* CTCSS CenterSlicer */
-	pSps = pChan->spsRxLsdNrz = pSps->nextSps = createPmrSps(pChan);
+	{
+		t_pmr_sps *next_sps = createPmrSps(pChan);
+		if (!next_sps) {
+			goto create_fail;
+		}
+		pSps = pSps->nextSps = next_sps;
+		pChan->spsRxLsdNrz = pSps;
+	}
 	pSps->source = pChan->pRxLsd;
 	pSps->sink = pChan->pRxDcTrack;
 	pSps->buff = pChan->pRxLsdLimit;
@@ -2134,7 +2406,13 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->enabled = 0;
 
 	/* Rx HPF */
-	pSps = pSps->nextSps = createPmrSps(pChan);
+	{
+		t_pmr_sps *next_sps = createPmrSps(pChan);
+		if (!next_sps) {
+			goto create_fail;
+		}
+		pSps = pSps->nextSps = next_sps;
+	}
 	pChan->spsRxHpf = pSps;
 	pSps->source = pChan->pRxBase;
 	pSps->sink = pChan->pRxHpf;
@@ -2150,9 +2428,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->coef = (void *) fir_rxhpf[pChan->rxhpf].coefs;
 	pSps->nx = fir_rxhpf[pChan->rxhpf].taps;
 	pSps->size_x = 2;
-	pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+	pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 	if (pSps->x == NULL) {
-		; /* XXX do something here */
+		goto create_fail;
 	}
 	pSps->calcAdjust = fir_rxhpf[pChan->rxhpf].gain;
 	pSps->inputGain = (1 * M_Q8);
@@ -2163,7 +2441,13 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	/* allocate space for next sps and set pointers */
 	/* Rx DeEmp */
 	if (pChan->rxDeEmpEnable) {
-		pSps = pSps->nextSps = createPmrSps(pChan);
+		{
+			t_pmr_sps *next_sps = createPmrSps(pChan);
+			if (!next_sps) {
+				goto create_fail;
+			}
+			pSps = pSps->nextSps = next_sps;
+		}
 		pChan->spsRxDeEmp = pSps;
 		pSps->source = pChan->pRxHpf;
 		pSps->sink = pChan->pRxSpeaker;
@@ -2178,9 +2462,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 		pSps->nx = taps_int_lpf_300_1_2;
 		pSps->size_x = 4;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+		pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 		if (pSps->x == NULL) {
-			; /* XXX do something here */
+			goto create_fail;
 		}
 		pSps->calcAdjust = gain_int_lpf_300_1_2 / 2;
 		pSps->inputGain = (1.0 * M_Q8);
@@ -2199,7 +2483,14 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	}
 	if (pChan->rxSquelchDelay > 0) {
 		TRACEF(1, "create rx squelch delay\n");
-		pSps = pChan->spsDelayLine = pSps->nextSps = createPmrSps(pChan);
+		{
+			t_pmr_sps *next_sps = createPmrSps(pChan);
+			if (!next_sps) {
+				goto create_fail;
+			}
+			pSps = pSps->nextSps = next_sps;
+			pChan->spsDelayLine = pSps;
+		}
 		pChan->spsRxSquelchDelay = pSps;
 		pSps->sigProc = DelayLine;
 		if (pChan->rxDeEmpEnable) {
@@ -2216,7 +2507,10 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 		pSps->outputGain = 1 * M_Q8;
 		pSps->nSamples = pChan->nSamplesRx;
 		pSps->buffSize = RXSQDELAYBUFSIZE;
-		pSps->buff = ast_calloc(RXSQDELAYBUFSIZE, 2);
+		pSps->buff = xpmr_calloc(RXSQDELAYBUFSIZE, 2);
+		if (pSps->buff == NULL) {
+			goto create_fail;
+		}
 		pSps->buffLead = pChan->rxSquelchDelay * 8; /* convert ms to samples */
 		pSps->buffInIndex = 0;
 		pSps->buffOutIndex = 0;
@@ -2224,9 +2518,19 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 	if (pChan->rxCdType == CD_XPMR_VOX) {
 		TRACEF(1, "create vox measureblock\n");
-		pChan->prxVoxMeas = ast_calloc(pChan->nSamplesRx, 2);
+		pChan->prxVoxMeas = xpmr_calloc(pChan->nSamplesRx, 2);
+		if (!pChan->prxVoxMeas) {
+			goto create_fail;
+		}
 
-		pSps = pChan->spsRxVox = pSps->nextSps = createPmrSps(pChan);
+		{
+			t_pmr_sps *next_sps = createPmrSps(pChan);
+			if (!next_sps) {
+				goto create_fail;
+			}
+			pSps = pSps->nextSps = next_sps;
+			pChan->spsRxVox = pSps;
+		}
 		pSps->sigProc = MeasureBlock;
 		pSps->parentChan = pChan;
 		pSps->source = pChan->pRxBase;
@@ -2246,7 +2550,14 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	}
 
 	/* tuning measure block */
-	pSps = pChan->spsMeasure = pSps->nextSps = createPmrSps(pChan);
+	{
+		t_pmr_sps *next_sps = createPmrSps(pChan);
+		if (!next_sps) {
+			goto create_fail;
+		}
+		pSps = pSps->nextSps = next_sps;
+		pChan->spsMeasure = pSps;
+	}
 	pSps->source = pChan->spsRx->sink;
 	pSps->sink = pChan->prxMeasure;
 	pSps->sigProc = MeasureBlock;
@@ -2266,6 +2577,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	/* Tx HPF SubAudible */
 	if (pChan->txHpfEnable) {
 		pSps = createPmrSps(pChan);
+		if (!pSps) {
+			goto create_fail;
+		}
 		pChan->spsTx = pSps;
 		pSps->source = pChan->pTxBase;
 		pSps->sink = pChan->pTxHpf;
@@ -2281,9 +2595,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 		pSps->coef = (void *) fir_txhpf[pChan->txhpf].coefs;
 		pSps->nx = fir_txhpf[pChan->txhpf].taps;
 		pSps->size_x = 2;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+		pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 		if (pSps->x == NULL) {
-			; /* XXX do something here */
+			goto create_fail;
 		}
 		pSps->calcAdjust = fir_txhpf[pChan->txhpf].gain;
 		pSps->inputGain = (1 * M_Q8);
@@ -2294,9 +2608,19 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	/* Tx PreEmphasis */
 	if (pChan->txPreEmpEnable) {
 		if (pSps == NULL) {
-			pSps = pChan->spsTx = createPmrSps(pChan);
+			pSps = createPmrSps(pChan);
+			if (!pSps) {
+				goto create_fail;
+			}
+			pChan->spsTx = pSps;
 		} else {
-			pSps = pSps->nextSps = createPmrSps(pChan);
+			{
+				t_pmr_sps *next_sps = createPmrSps(pChan);
+				if (!next_sps) {
+					goto create_fail;
+				}
+				pSps = pSps->nextSps = next_sps;
+			}
 		}
 
 		pSps->source = inputTmp;
@@ -2312,9 +2636,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 		pSps->nx = taps_int_hpf_4000_1_2;
 		pSps->size_x = 2;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+		pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 		if (pSps->x == NULL) {
-			; /* XXX do something here */
+			goto create_fail;
 		}
 		pSps->calcAdjust = gain_int_hpf_4000_1_2;
 		pSps->inputGain = (1 * M_Q8);
@@ -2325,9 +2649,19 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	/* Tx Limiter */
 	if (pChan->txLimiterEnable) {
 		if (pSps == NULL) {
-			pSps = pChan->spsTx = createPmrSps(pChan);
+			pSps = createPmrSps(pChan);
+			if (!pSps) {
+				goto create_fail;
+			}
+			pChan->spsTx = pSps;
 		} else {
-			pSps = pSps->nextSps = createPmrSps(pChan);
+			{
+				t_pmr_sps *next_sps = createPmrSps(pChan);
+				if (!next_sps) {
+					goto create_fail;
+				}
+				pSps = pSps->nextSps = next_sps;
+			}
 		}
 		pChan->spsLimiterTx = pSps;
 		pSps->source = inputTmp;
@@ -2344,9 +2678,19 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	/* Composite Mix of Voice and LSD */
 	if ((pChan->txMixA == TX_OUT_COMPOSITE) || (pChan->txMixB == TX_OUT_COMPOSITE)) {
 		if (pSps == NULL) {
-			pSps = pChan->spsTx = createPmrSps(pChan);
+			pSps = createPmrSps(pChan);
+			if (!pSps) {
+				goto create_fail;
+			}
+			pChan->spsTx = pSps;
 		} else {
-			pSps = pSps->nextSps = createPmrSps(pChan);
+			{
+				t_pmr_sps *next_sps = createPmrSps(pChan);
+				if (!next_sps) {
+					goto create_fail;
+				}
+				pSps = pSps->nextSps = next_sps;
+			}
 		}
 
 		pSps->source = inputTmp;
@@ -2364,9 +2708,19 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	} else {
 		if (pChan->b.txboost) {
 			if (pSps == NULL) {
-				pSps = pChan->spsTx = createPmrSps(pChan);
+				pSps = createPmrSps(pChan);
+				if (!pSps) {
+					goto create_fail;
+				}
+				pChan->spsTx = pSps;
 			} else {
-				pSps = pSps->nextSps = createPmrSps(pChan);
+				{
+					t_pmr_sps *next_sps = createPmrSps(pChan);
+					if (!next_sps) {
+						goto create_fail;
+					}
+					pSps = pSps->nextSps = next_sps;
+				}
 			}
 
 			pSps->source = inputTmp;
@@ -2385,9 +2739,19 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 
 	/* Chan A Upsampler and Filter */
 	if (pSps == NULL) {
-		pSps = pChan->spsTx = createPmrSps(pChan);
+		pSps = createPmrSps(pChan);
+		if (!pSps) {
+			goto create_fail;
+		}
+		pChan->spsTx = pSps;
 	} else {
-		pSps = pSps->nextSps = createPmrSps(pChan);
+		{
+			t_pmr_sps *next_sps = createPmrSps(pChan);
+			if (!next_sps) {
+				goto create_fail;
+			}
+			pSps = pSps->nextSps = next_sps;
+		}
 	}
 
 	pChan->spsTxOutA = pSps;
@@ -2429,9 +2793,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->calcAdjust = fir_txlpf[pChan->txlpf].gain;
 #endif
 	pSps->size_x = 2;
-	pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+	pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 	if (pSps->x == NULL) {
-		; /* XXX do something here */
+		goto create_fail;
 	}
 	pSps->inputGain = (1 * M_Q8);
 	pSps->outputGain = (1 * M_Q8);
@@ -2444,9 +2808,19 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	/* Chan B Upsampler and Filter */
 	if ((pChan->txMixA != pChan->txMixB) && (pChan->txMixB != TX_OUT_OFF)) {
 		if (pSps == NULL) {
-			pSps = pChan->spsTx = createPmrSps(pChan);
+			pSps = createPmrSps(pChan);
+			if (!pSps) {
+				goto create_fail;
+			}
+			pChan->spsTx = pSps;
 		} else {
-			pSps = pSps->nextSps = createPmrSps(pChan);
+			{
+				t_pmr_sps *next_sps = createPmrSps(pChan);
+				if (!next_sps) {
+					goto create_fail;
+				}
+				pSps = pSps->nextSps = next_sps;
+			}
 		}
 
 		pChan->spsTxOutB = pSps;
@@ -2485,9 +2859,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 		pSps->calcAdjust = (fir_txlpf[pChan->txlpf].gain);
 #endif
 		pSps->size_x = 2;
-		pSps->x = ast_calloc(pSps->nx, pSps->size_x);
+		pSps->x = xpmr_calloc(pSps->nx, pSps->size_x);
 		if (pSps->x == NULL) {
-			; /* XXX do something here */
+			goto create_fail;
 		}
 		pSps->inputGain = (1 * M_Q8);
 		pSps->outputGain = (1 * M_Q8);
@@ -2496,7 +2870,9 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	pSps->nextSps = NULL;
 
 	/* Configure Coded Signaling */
-	code_string_parse(pChan);
+	if (code_string_parse(pChan) < 0) {
+		goto create_fail;
+	}
 
 	pChan->smode = SMODE_NULL;
 	pChan->smodewas = SMODE_NULL;
@@ -2510,14 +2886,33 @@ t_pmr_chan *createPmrChannel(t_pmr_chan *tChan, i16 numSamples)
 	TRACEF(1, "createPmrChannel() end\n");
 
 	return pChan;
+
+create_fail:
+	ast_log(LOG_ERROR, "createPmrChannel() allocation failed\n");
+	destroyPmrChannel(pChan);
+	return NULL;
 }
 
 /*
  */
+static void destroy_sps_chain(t_pmr_sps *pmr_sps)
+{
+	while (pmr_sps) {
+		t_pmr_sps *tmp_sps = pmr_sps;
+
+		pmr_sps = tmp_sps->nextSps;
+		tmp_sps->nextSps = NULL;
+		destroyPmrSps(tmp_sps);
+	}
+}
+
 i16 destroyPmrChannel(t_pmr_chan *pChan)
 {
-	t_pmr_sps *pmr_sps, *tmp_sps;
 	i16 i;
+
+	if (!pChan) {
+		return 0;
+	}
 
 	TRACEF(1, "destroyPmrChannel()\n");
 
@@ -2528,76 +2923,101 @@ i16 destroyPmrChannel(t_pmr_chan *pChan)
 	ast_free(pChan->pRxLsd);
 	ast_free(pChan->pRxSpeaker);
 	ast_free(pChan->pRxDcTrack);
-	if (pChan->pRxLsdLimit) {
-		ast_free(pChan->pRxLsdLimit);
-	}
-
+	ast_free(pChan->pRxLsdLimit);
+	ast_free(pChan->pRxCtcss);
+	ast_free(pChan->pTxInput);
 	ast_free(pChan->pTxBase);
 	ast_free(pChan->pTxHpf);
 	ast_free(pChan->pTxPreEmp);
 	ast_free(pChan->pTxLimiter);
 	ast_free(pChan->pTxLsd);
 	ast_free(pChan->pTxLsdLpf);
-	if (pChan->pTxComposite) {
-		ast_free(pChan->pTxComposite);
-	}
-
+	ast_free(pChan->pTxComposite);
 	ast_free(pChan->pTxOut);
-
-	if (pChan->prxMeasure) {
-		ast_free(pChan->prxMeasure);
-	}
-
-	if (pChan->pSigGen0) {
-		ast_free(pChan->pSigGen0);
-	}
-
-	if (pChan->pSigGen1) {
-		ast_free(pChan->pSigGen1);
-	}
+	ast_free(pChan->prxMeasure);
+	ast_free(pChan->pSigGen0);
+	ast_free(pChan->pSigGen1);
+	ast_free(pChan->prxVoxMeas);
+#ifdef HAVE_XPMRX
+	ast_free(pChan->pLsdEnc);
+#endif
 
 #if XPMR_DEBUG0 == 1
-	if (pChan->ptxDebug) {
-		ast_free(pChan->ptxDebug);
+	ast_free(pChan->ptxDebug);
+	/* prxDebug may alias the embedded sdbg->buffer during rxCapture. */
+	if (pChan->prxDebug && !(pChan->sdbg && pChan->prxDebug == pChan->sdbg->buffer)) {
+		ast_free(pChan->prxDebug);
 	}
-
+	pChan->prxDebug = NULL;
 	ast_free(pChan->prxDebug0);
 	ast_free(pChan->prxDebug1);
 	ast_free(pChan->prxDebug2);
 	ast_free(pChan->prxDebug3);
-
 	ast_free(pChan->ptxDebug0);
 	ast_free(pChan->ptxDebug1);
 	ast_free(pChan->ptxDebug2);
 	ast_free(pChan->ptxDebug3);
+	ast_free(pChan->pTstTxOut);
+	ast_free(pChan->pRxLsdCen);
+	ast_free(pChan->pNull);
 
-	ast_free(pChan->rxCtcss->pDebug0);
-	ast_free(pChan->rxCtcss->pDebug1);
+	if (pChan->rxCtcss) {
+		ast_free(pChan->rxCtcss->pDebug0);
+		ast_free(pChan->rxCtcss->pDebug1);
+		ast_free(pChan->rxCtcss->pDebug2);
+		ast_free(pChan->rxCtcss->pDebug3);
 
-	for (i = 0; i < CTCSS_NUM_CODES; i++) {
-		ast_free(pChan->rxCtcss->tdet[i].pDebug0);
-		ast_free(pChan->rxCtcss->tdet[i].pDebug1);
-		ast_free(pChan->rxCtcss->tdet[i].pDebug2);
-		ast_free(pChan->rxCtcss->tdet[i].pDebug3);
+		for (i = 0; i < CTCSS_NUM_CODES; i++) {
+			ast_free(pChan->rxCtcss->tdet[i].pDebug0);
+			ast_free(pChan->rxCtcss->tdet[i].pDebug1);
+			ast_free(pChan->rxCtcss->tdet[i].pDebug2);
+			ast_free(pChan->rxCtcss->tdet[i].pDebug3);
+		}
 	}
 #endif
 
-	pChan->dd.option = 8;
-	dedrift(pChan);
-
-	ast_free(pChan->pRxCtcss);
-
-	pmr_sps = pChan->spsRx;
-
-	if (pChan->sdbg) {
-		ast_free(pChan->sdbg);
+	if (pChan->dd.buff) {
+		pChan->dd.option = 8;
+		dedrift(pChan);
 	}
 
-	while (pmr_sps) {
-		tmp_sps = pmr_sps;
-		pmr_sps = tmp_sps->nextSps;
-		destroyPmrSps(tmp_sps);
+	ast_free(pChan->rxCtcss);
+	pChan->rxCtcss = NULL;
+
+	ast_free(pChan->pRxCodeStr);
+	pChan->pRxCodeStr = NULL;
+	ast_free(pChan->pRxCode);
+	pChan->pRxCode = NULL;
+	ast_free(pChan->pTxCodeStr);
+	pChan->pTxCodeStr = NULL;
+	ast_free(pChan->pTxCode);
+	pChan->pTxCode = NULL;
+
+#if XPMR_DEBUG0 == 1
+	ast_free(pChan->sdbg);
+	pChan->sdbg = NULL;
+#endif
+
+	/* CenterSlicer borrows pRxLsdLimit; do not free it again via the SPS chain. */
+	if (pChan->spsRxLsdNrz) {
+		pChan->spsRxLsdNrz->buff = NULL;
 	}
+
+	/* Free each SPS tree once from its root. Named mid-chain pointers share these lists. */
+	destroy_sps_chain(pChan->spsRx);
+	pChan->spsRx = NULL;
+	destroy_sps_chain(pChan->spsTx);
+	pChan->spsTx = NULL;
+	destroyPmrSps(pChan->spsSigGen0);
+	pChan->spsSigGen0 = NULL;
+	destroyPmrSps(pChan->spsSigGen1);
+	pChan->spsSigGen1 = NULL;
+	destroyPmrSps(pChan->spsTxLsdLpf);
+	pChan->spsTxLsdLpf = NULL;
+#ifdef XPMRX_H
+	destroyPmrSps(pChan->spsLsdGen);
+	pChan->spsLsdGen = NULL;
+#endif
 
 	ast_free(pChan);
 
@@ -2612,10 +3032,9 @@ t_pmr_sps *createPmrSps(t_pmr_chan *pChan)
 
 	TRACEF(1, "createPmrSps()\n");
 
-	pSps = (t_pmr_sps *) ast_calloc(sizeof(t_pmr_sps), 1);
-
+	pSps = (t_pmr_sps *) xpmr_calloc(sizeof(t_pmr_sps), 1);
 	if (!pSps) {
-		ast_log(LOG_ERROR, "Error: createPmrSps()\n");
+		return NULL;
 	}
 
 	pSps->parentChan = pChan;
@@ -2628,12 +3047,14 @@ t_pmr_sps *createPmrSps(t_pmr_chan *pChan)
  */
 i16 destroyPmrSps(t_pmr_sps *pSps)
 {
-	TRACEJ(1, "destroyPmrSps(%i)\n", pSps->index);
-
-	if (pSps->x != NULL) {
-		ast_free(pSps->x);
+	if (!pSps) {
+		return 0;
 	}
 
+	TRACEJ(1, "destroyPmrSps(%i)\n", pSps->index);
+
+	ast_free(pSps->x);
+	ast_free(pSps->buff);
 	ast_free(pSps);
 	return 0;
 }
@@ -3421,7 +3842,11 @@ void dedrift(t_pmr_chan *pChan)
 		pChan->dd.framesize = DDB_FRAME_SIZE;
 		pChan->dd.frames = DDB_FRAMES_IN_BUFF;
 		pChan->dd.buffersize = pChan->dd.frames * pChan->dd.framesize;
-		pChan->dd.buff = ast_calloc(DDB_FRAME_SIZE * DDB_FRAMES_IN_BUFF, 2);
+		pChan->dd.buff = xpmr_calloc(DDB_FRAME_SIZE * DDB_FRAMES_IN_BUFF, 2);
+		if (!pChan->dd.buff) {
+			ast_log(LOG_ERROR, "dedrift: buffer allocation failed\n");
+			return;
+		}
 		pChan->dd.modulus = DDB_ERR_MODULUS;
 		pChan->dd.inputindex = 0;
 		pChan->dd.outputindex = 0;

@@ -1327,6 +1327,10 @@ static void *hidthread(void *arg)
 			tChan.fever = o->fever;
 
 			o->pmrChan = createPmrChannel(&tChan, FRAME_SIZE);
+			if (!o->pmrChan) {
+				ast_log(LOG_ERROR, "Channel %s: Unable to create PMR channel\n", o->name);
+				continue;
+			}
 
 			o->pmrChan->radioDuplex = o->radioduplex;
 			o->pmrChan->b.loopback = 0;
@@ -1364,7 +1368,9 @@ static void *hidthread(void *arg)
 				ast_log(LOG_NOTICE, "radio active set to [%s]\n", o->name);
 			}
 		}
-		xpmr_config(o);
+		if (xpmr_config(o)) {
+			ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+		}
 		mixer_write(o);
 		mult_set(o);
 
@@ -1954,7 +1960,9 @@ static int usbradio_text(struct ast_channel *c, const char *text)
 		ast_copy_string(o->set_txctcssfreqs, txpl, sizeof(o->set_txctcssfreqs));
 
 		o->remoted = 1;
-		xpmr_config(o);
+		if (xpmr_config(o)) {
+			ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+		}
 		return 0;
 	}
 	ast_log(LOG_ERROR, "Channel %s: Cannot parse usbradio cmd: %s\n", o->name, text);
@@ -2823,7 +2831,9 @@ static int usbradio_indicate(struct ast_channel *c, int cond_in, const void *dat
 			o->forcetxcode = 1;
 			memset(o->set_txctcssfreq, 0, sizeof(o->set_txctcssfreq)); /* Possibly unnecessary, if this is used as a string? */
 			ast_copy_string(o->set_txctcssfreq, data, sizeof(o->set_txctcssfreq));
-			xpmr_config(o);
+			if (xpmr_config(o)) {
+				ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+			}
 		}
 		break;
 	case AST_CONTROL_RADIO_UNKEY:
@@ -2974,7 +2984,9 @@ static struct ast_channel *usbradio_request(const char *type, struct ast_format_
 	}
 
 	o->remoted = 0;
-	xpmr_config(o);
+	if (xpmr_config(o)) {
+		ast_log(LOG_ERROR, "Channel %s: xpmr configuration update failed\n", o->name);
+	}
 
 	return c;
 }
@@ -5259,7 +5271,10 @@ static int xpmr_config(struct chan_usbradio_pvt *o)
 		ast_debug(3, "Channel %s: Forced Tx Squelch Code code=%s.\n", o->name, o->pmrChan->pTxCodeDefault);
 	}
 
-	code_string_parse(o->pmrChan);
+	if (code_string_parse(o->pmrChan) < 0) {
+		ast_log(LOG_ERROR, "Channel %s: Unable to apply CTCSS/code configuration\n", o->name);
+		return 1;
+	}
 	if (o->pmrChan->rxfreq) {
 		o->pmrChan->b.reprog = 1;
 	}
@@ -5331,11 +5346,45 @@ fail:
 }
 
 /*!
+ * \brief Free an unlinked private that failed during store_config.
+ */
+static void usbradio_pvt_free_unlinked(struct chan_usbradio_pvt *o)
+{
+	int i;
+
+	if (!o || o == &usbradio_default) {
+		return;
+	}
+	if (o->dsp) {
+		ast_dsp_free(o->dsp);
+		o->dsp = NULL;
+	}
+	for (i = 0; i < GPIO_PINCOUNT; i++) {
+		ast_free(o->gpios[i]);
+		o->gpios[i] = NULL;
+	}
+	for (i = 0; i < ARRAY_LEN(o->pps); i++) {
+		ast_free(o->pps[i]);
+		o->pps[i] = NULL;
+	}
+	ast_free(o->name);
+	o->name = NULL;
+	ast_mutex_destroy(&o->echolock);
+	ast_mutex_destroy(&o->eepromlock);
+	ast_mutex_destroy(&o->usblock);
+	ast_mutex_destroy(&o->device_lock);
+	ast_mutex_destroy(&o->txqlock);
+	ast_mutex_destroy(&o->swap_lock);
+	ast_free(o);
+}
+
+/*!
  * \brief Store configuration.
  *	Initializes chan_usbradio and loads it with the configuration data.
  * \param cfg			ast_config structure.
  * \param ctg			Category.
- * \return				chan_usbradio_pvt.
+ * \return				Named-section private on success; NULL for the default/general
+ * 						section (not a failure), or NULL if a named section failed.
  */
 static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char *ctg)
 {
@@ -5343,6 +5392,9 @@ static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char
 	struct chan_usbradio_pvt *o;
 	char buf[100];
 	int i;
+	int8_t section_pp_val = 0;
+	char section_hasout = 0;
+	char section_haspp = 0;
 
 	if (ctg == NULL) {
 		o = &usbradio_default;
@@ -5358,9 +5410,6 @@ static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char
 			if (usbradio_pvt_copy(o, &usbradio_default, ctg)) {
 				ast_free(o);
 				return NULL;
-			}
-			if (!usbradio_active) {
-				usbradio_active = o->name;
 			}
 		}
 	}
@@ -5459,7 +5508,7 @@ static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char
 			if (!strcasecmp(v->name, buf)) {
 				ast_free(o->pps[i]);
 				o->pps[i] = ast_strdup(v->value);
-				haspp = 1;
+				section_haspp = 1;
 			}
 		}
 	}
@@ -5477,6 +5526,9 @@ static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char
 	}
 
 	if (o == &usbradio_default) { /* we are done with the default */
+		if (section_haspp) {
+			haspp = 1;
+		}
 		return NULL;
 	}
 
@@ -5491,9 +5543,9 @@ static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char
 		}
 		/* if default value is 1, set it */
 		if (!strcasecmp(o->pps[i], "out1")) {
-			pp_val |= (1 << (i - 2));
+			section_pp_val |= (1 << (i - 2));
 		}
-		hasout = 1;
+		section_hasout = 1;
 	}
 
 	load_tune_config(o, NULL, 0);
@@ -5578,6 +5630,11 @@ static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char
 		tChan.txlpf = o->txlpf;
 
 		o->pmrChan = createPmrChannel(&tChan, FRAME_SIZE);
+		if (!o->pmrChan) {
+			ast_log(LOG_ERROR, "Channel %s: Unable to create PMR channel\n", o->name);
+			usbradio_pvt_free_unlinked(o);
+			return NULL;
+		}
 
 		o->pmrChan->radioDuplex = o->radioduplex;
 		o->pmrChan->b.loopback = 0;
@@ -5615,10 +5672,23 @@ static struct chan_usbradio_pvt *store_config(struct ast_config *cfg, const char
 
 	hidhdwconfig(o);
 
+	/* Commit parallel-port state only after the section is fully initialized. */
+	if (section_haspp) {
+		haspp = 1;
+	}
+	pp_val |= section_pp_val;
+	if (section_hasout) {
+		hasout = 1;
+	}
+
 	/* link into list of devices */
 	if (o != &usbradio_default) {
 		o->next = usbradio_default.next;
 		usbradio_default.next = o;
+		/* Select the first successfully loaded section as active when none is set. */
+		if (!usbradio_active) {
+			usbradio_active = o->name;
+		}
 	}
 	return o;
 }
