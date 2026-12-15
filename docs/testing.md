@@ -35,7 +35,7 @@ a Python virtual environment.
    `-l` tells `build-asl3` to symbolic link files in the build directory to the 
         repository directory.  This is "optional", but recommended for iterative
         development.
-   `-t` tells `build-asl3` to set up the test suite. The script:
+   `-t` tells `build-asl3` to set up the test suite. The script performs the following:
 
    - clones the Asterisk test suite if needed,
    - copies `tests/apps/rpt` and `tests/channels` from `app_rpt` into the
@@ -50,45 +50,6 @@ a Python virtual environment.
 
 The tests need the Asterisk binary and modules to be installed. Run as
 root, or as a user that can start Asterisk and write to `/tmp`.
-
-### Manual setup
-
-If you do not use `build-asl3`:
-
-1. Clone the Asterisk test suite:
-
-   ```bash
-   git clone https://github.com/asterisk/testsuite.git
-   cd testsuite
-   ```
-
-2. Copy the tests from this repository:
-
-   ```bash
-   cp -r ../app_rpt/tests/apps/rpt tests/apps/
-   cp -r ../app_rpt/tests/channels/chan_tlb tests/channels/
-   cp -r ../app_rpt/tests/channels/chan_echolink tests/channels/
-   ```
-
-   Copy only the channel test directories that exist in your checkout.
-
-3. Add the tests to the test lists:
-
-   ```bash
-   git apply ../app_rpt/tests/apps/tests_apps.diff
-   git apply ../app_rpt/tests/channels/tests_channels.diff
-   ```
-
-   The diffs add `rpt` to `tests/apps/tests.yaml` and add the channel test
-   directories to `tests/channels/tests.yaml`.
-
-4. Install the test suite prerequisites and create the Python virtual
-   environment:
-
-   ```bash
-   ./contrib/scripts/install_prereq install
-   ./setupVenv.sh
-   ```
 
 ## Run the tests
 
