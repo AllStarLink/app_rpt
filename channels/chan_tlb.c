@@ -263,6 +263,14 @@ struct TLB_node {
 };
 
 /*!
+ * \brief Queued hangup request for the instance reader thread.
+ */
+struct TLB_hangupq {
+	struct ast_channel *chan;
+	AST_LIST_ENTRY(TLB_hangupq) list;
+};
+
+/*!
  * \brief The Link Box instance struct.
  */
 struct TLB_instance {
@@ -296,6 +304,7 @@ struct TLB_instance {
 	pthread_t TLB_reader_thread;
 	int pref_rxcodec;
 	int pref_txcodec;
+	AST_LIST_HEAD_NOLOCK(, TLB_hangupq) hangupq;
 };
 
 /* !
@@ -1685,12 +1694,19 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 		instp->TLB_node_test.ip[0] = '\0';
 		instp->TLB_node_test.port = 0;
 	}
+	if (hangup_chan) {
+		/* Do not lock another channel while ast_write holds ours. Let the reader hang it up. */
+		struct TLB_hangupq *q = ast_calloc(1, sizeof(*q));
+
+		if (q) {
+			q->chan = hangup_chan;
+			AST_LIST_INSERT_TAIL(&instp->hangupq, q, list);
+		} else {
+			ast_channel_unref(hangup_chan);
+		}
+	}
 	ast_mutex_unlock(&instp->lock);
 	ast_mutex_unlock(&p->lock);
-	if (hangup_chan) {
-		ast_softhangup(hangup_chan, AST_SOFTHANGUP_DEV);
-		ast_channel_unref(hangup_chan);
-	}
 	return 0;
 }
 
@@ -2223,6 +2239,27 @@ static void tlb_flush_pending_channels(struct ast_channel **answer_chan, struct 
 }
 
 /*!
+ * \brief Flush queued cross-channel hangups outside all locks.
+ */
+static void tlb_flush_queued_hangups(struct TLB_instance *instp)
+{
+	AST_LIST_HEAD_NOLOCK(, TLB_hangupq) pending;
+	struct TLB_hangupq *q;
+
+	AST_LIST_HEAD_INIT_NOLOCK(&pending);
+	ast_mutex_lock(&instp->lock);
+	while ((q = AST_LIST_REMOVE_HEAD(&instp->hangupq, list))) {
+		AST_LIST_INSERT_TAIL(&pending, q, list);
+	}
+	ast_mutex_unlock(&instp->lock);
+	while ((q = AST_LIST_REMOVE_HEAD(&pending, list))) {
+		ast_softhangup(q->chan, AST_SOFTHANGUP_DEV);
+		ast_channel_unref(q->chan);
+		ast_free(q);
+	}
+}
+
+/*!
  * \brief This routine watches the UDP ports for activity.
  * It runs in its own thread and processes RTP / RTCP packets as they arrive.
  * One thread is required for each TLB instance.
@@ -2262,6 +2299,7 @@ static void *TLB_reader(void *data)
 	while (run_forever) {
 		ast_mutex_unlock(&instp->lock);
 		tlb_flush_pending_channels(&answer_chan, &hangup_chan, &pbx_start_chan);
+		tlb_flush_queued_hangups(instp);
 		/*
 		 * poll for activity
 		 */
@@ -2475,6 +2513,7 @@ static void *TLB_reader(void *data)
 	}
 	ast_mutex_unlock(&instp->lock);
 	tlb_flush_pending_channels(&answer_chan, &hangup_chan, &pbx_start_chan);
+	tlb_flush_queued_hangups(instp);
 	ast_debug(1, "TLB read thread exited.\n");
 	return NULL;
 }
