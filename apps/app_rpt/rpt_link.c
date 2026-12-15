@@ -760,6 +760,8 @@ void rpt_update_links(struct rpt *myrpt)
 	/* parse em */
 	if (n) {
 		ast_str_set(&obuf, 0, "%d,%s", n, ast_str_buffer(buf));
+	} else {
+		ast_str_set(&obuf, 0, "0");
 	}
 
 	if (!myrpt->rxchannel) {
