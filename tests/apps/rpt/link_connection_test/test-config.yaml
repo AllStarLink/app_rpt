@@ -73,7 +73,7 @@ ami-connected:
             # minimum to 0, which the count never reaches again, so the
             # callback would never run. Repeat events are ignored by the
             # Python guard in each callback.
-            count: '>0'
+            count: '>1'
             trigger-on-count: True
         callback:
             module: 'test_module'
@@ -92,7 +92,7 @@ ami-monitor:
                     Node: '456'
                     EventValue: '1,123RU'
             # Same as ami-connected: fire on the first event only.
-            count: '>0'
+            count: '>1'
             trigger-on-count: True
         callback:
             module: 'test_module'
@@ -116,7 +116,7 @@ ami-stop-123:
                     Event: 'RPT_ALINKS'
                     Node: '123'
                     EventValue: '^$'
-            count: '>0'
+            count: '>1'
         callback:
             module: 'test_module'
             method: 'check_after_disconnect'
@@ -151,6 +151,7 @@ properties:
         - asterisk: 'bridge_softmix'
         - asterisk: 'chan_bridge_media'
         - asterisk: 'chan_iax2'
+        - asterisk: 'func_channel'
         - asterisk: 'pbx_config'
         - asterisk: 'res_curl'
         - asterisk: 'res_timing_timerfd'
