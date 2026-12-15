@@ -7,7 +7,7 @@ diff --git a/tests/channels/tests.yaml b/tests/channels/tests.yaml
      - dir: 'local'
      - dir: 'websocket'
      - dir: 'pjsip'
-+    - dir: 'echolink'
 +    - dir: 'chan_simpleusb'
++    - dir: 'echolink'
 +    - dir: 'chan_tlb'
 
