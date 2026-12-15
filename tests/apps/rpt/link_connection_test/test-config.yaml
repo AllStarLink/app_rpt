@@ -102,12 +102,12 @@ ami-monitor:
                 Action: 'Command'
                 Command: 'rpt cmd 456 ilink 11 123'
 
-# The stop triggers use an anchored empty pattern for an empty value.
-# An empty pattern would match every event. Do not use stop_test here:
+# The stop trigger matches the unlinked value. Do not use stop_test here:
 # it stops the test when the count pattern matches, before the callback
 # runs. The callback stops the test only after the real disconnect check.
-# Node 123 is the inbound side. It reports the empty value after the
-# 10-second DISC_TIME grace period.
+# Node 123 is the inbound side. It reports RPT_ALINKS=0 after the
+# 10-second DISC_TIME grace period. Master now sets "0" when no links
+# are connected (apps/app_rpt/rpt_link.c), so the value is not empty.
 ami-stop-123:
     -
         ami-events:
@@ -115,7 +115,7 @@ ami-stop-123:
                 match:
                     Event: 'RPT_ALINKS'
                     Node: '123'
-                    EventValue: '^$'
+                    EventValue: '0'
             count: '>1'
         callback:
             module: 'test_module'
