@@ -20,7 +20,7 @@ def _check_unlinked_variables_once(test_object, stage, quiet=False):
 
             result = asterisk.cli_exec_blocking(
                 "rpt show variables {}".format(node),
-                "{}=0".format(variable),
+                "{}=0\n".format(variable),
             )
             if result:
                 log(
@@ -38,10 +38,7 @@ def _check_unlinked_variables_once(test_object, stage, quiet=False):
         variable = "RPT_ALINKS"
         command = "rpt show variables {}".format(node)
         result = asterisk.cli_exec_blocking(
-            command, "{}=\n".format(variable))
-        if result:
-            result = asterisk.cli_exec_blocking(
-                command, "{}=0\n".format(variable))
+            command, "{}=0\n".format(variable))
         if result:
             log(
                 "%s: node %s did not report %s= or %s=0 "
