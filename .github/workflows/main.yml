@@ -40,10 +40,32 @@ jobs:
           /asl3-asterisk/build-asl3 -t source build install
 
       - name: Run tests
+        id: run-tests
         run: |
           cd /usr/src/testsuite
           ./runtests.py -t tests/apps/rpt
           ./runtests.py -t tests/channels/chan_tlb
+
+      - name: Collect testsuite logs
+        if: failure() && steps.run-tests.outcome == 'failure'
+        run: |
+          if [ -d /tmp/asterisk-testsuite ]; then
+            mkdir -p "$GITHUB_WORKSPACE/testsuite-logs"
+            find /var/tmp/asterisk-testsuite /usr/src/testsuite/logs -maxdepth 6 2>/dev/null || true
+            tar -czhf "$GITHUB_WORKSPACE/testsuite-logs/asterisk-testsuite.tar.gz" \
+              --ignore-failed-read \
+              -C / \
+              $( [ -d /tmp/asterisk-testsuite ] && echo "tmp/asterisk-testsuite" ) \
+              $( [ -d /usr/src/testsuite/logs ] && echo "usr/src/testsuite/logs" )
+          fi
+
+      - name: Upload testsuite logs
+        if: failure() && steps.run-tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: asterisk-testsuite-logs
+          path: testsuite-logs/asterisk-testsuite.tar.gz
+          if-no-files-found: ignore
 
 #  archlinux:
 #    runs-on: ubuntu-24.04
