@@ -23,7 +23,7 @@ a Python virtual environment.
      asl3-asterisk/
    ```
 
-   `build-asl3` clones all necesary repositories.
+   `build-asl3` clones all necessary repositories.
 
 2. Build, install, and set up the test suite:
 
@@ -34,7 +34,7 @@ a Python virtual environment.
 
    `-l` tells `build-asl3` to symbolic link files in the build directory to the 
         repository directory.  This is "optional", but recommended for iterative
-        developement.
+        development.
    `-t` tells `build-asl3` to set up the test suite. The script:
 
    - clones the Asterisk test suite if needed,
