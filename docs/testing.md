@@ -68,6 +68,10 @@ source .venv/bin/activate
 You can also use `./runInVenv.sh` before the command instead of activating
 the environment.
 
+```bash
+./runInVenv.sh ./runtests.py -t tests/apps/rpt
+```
+
 List the tests:
 
 ```bash
