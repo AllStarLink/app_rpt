@@ -95,8 +95,14 @@ If you do not use `build-asl3`:
 Run all commands from the test suite directory. Activate the virtual
 environment first:
 
+For a `build-asl3` setup, use the versioned directory. For manual setup, use
+the `testsuite` directory:
+
 ```bash
+# build-asl3 setup
 cd <parent>/testsuite-22.12.0+asl3-3.11.0
+# manual setup
+cd <parent>/testsuite
 source .venv/bin/activate
 ```
 
@@ -143,12 +149,24 @@ The result is printed at the end of the run. For example:
 Test tests/apps/rpt/link_connection_test passed
 ```
 
-Test logs and Asterisk logs are in:
+Test logs and Asterisk logs are under `asterisk-testsuite` in the selected
+root directory. The root is `/tmp` or `/var/tmp` (whichever has more free
+space), unless `AST_WORK_DIR` or `AST_TEST_ROOT` sets it. Runs are stored
+beneath the test's relative path:
 
 ```text
-/var/tmp/asterisk-testsuite/<run-id>/run_<number>/full.txt
+<root>/asterisk-testsuite/<test-relative-path>/run_<number>/full.txt
 ```
 
-If you change a test, run `./build-asl3 -t source build install` again to
-copy the new files into the test suite. You do not need to rebuild
+For a failed test, the logs are also archived in the test suite directory:
+
+```text
+./logs/<test-relative-path>/run_<number>/
+```
+
+The archive holds `full.txt`, `messages.txt`, and the Asterisk logs for each
+instance (for example, `ast1/var/log/asterisk/full.txt`).
+
+If you change a test, run `<parent>/asl3-asterisk/build-asl3 -t source build install` again to
+copy new files or add links into the test suite. You do not need to rebuild
 Asterisk if you only change test files.
