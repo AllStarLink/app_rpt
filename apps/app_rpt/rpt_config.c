@@ -1128,7 +1128,7 @@ void load_rpt_vars(int n, int init)
 	 */
 	RPT_CONFIG_VAR_INT_DEFAULT_MIN_MAX(linkpost_time, "linkpost_time", 30, 10, 40);
 
-	/* configure how we interact with "stats.allstarlink.org" */
+	/* configure how we interact with the "stats" server (beacon.allstarlink.org) */
 	RPT_CONFIG_VAR_INT_DEFAULT_MIN_MAX(statpost_time, "statpost_time", 60, 30, 600);
 	RPT_CONFIG_VAR(statpost_url, "statpost_url");
 
