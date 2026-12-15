@@ -28,16 +28,25 @@ def _check_unlinked_variables_once(test_object, stage, quiet=False):
                     stage, node, variable, result,
                 )
                 return False
-        # Test empty variable - only ALINKS is expected to be empty when unlinked, so we check that it exists but is empty.
+        # Test the ALINKS variable when unlinked. Only ALINKS is not a
+        # plain "0" flag: rpt_update_boolean(m..., -1) sets it to "0"
+        # when the node thread starts, and rpt_update_links() sets it to
+        # an empty value once a link is removed. Both states are valid
+        # when unlinked. cli_exec_blocking searches for a substring, so
+        # a key of "RPT_ALINKS=" would also match a stale value such as
+        # RPT_ALINKS=1,456TU. Match the whole line instead.
         variable = "RPT_ALINKS"
+        command = "rpt show variables {}".format(node)
         result = asterisk.cli_exec_blocking(
-            "rpt show variables {}".format(node),
-            "{}=".format(variable),
-        )
+            command, "{}=\n".format(variable))
+        if result:
+            result = asterisk.cli_exec_blocking(
+                command, "{}=0\n".format(variable))
         if result:
             log(
-                "%s: node %s did not report %s= (CLI result %d)",
-                stage, node, variable, result,
+                "%s: node %s did not report %s= or %s=0 "
+                "(CLI result %d)",
+                stage, node, variable, variable, result,
             )
             return False
     return True

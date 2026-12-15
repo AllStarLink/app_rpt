@@ -66,13 +66,14 @@ ami-connected:
                     Event: 'RPT_ALINKS'
                     Node: '456'
                     EventValue: '1,123TU'
-            # '>0' means "at least one event". With trigger-on-count the
-            # callback and the AMI action run on the first event only:
-            # the count then equals the minimum (0+1). '>1' would wait for
-            # a second event and would fail the count check if the event
-            # occurs only once. Repeat events are ignored by the Python
-            # guard in each callback.
-            count: '>0'
+            # '>1' means "at least one event": the framework sets the
+            # minimum count to 1. With trigger-on-count the callback and
+            # the AMI action run when the count reaches the minimum, so
+            # they run on the first event only. '>0' would set the
+            # minimum to 0, which the count never reaches again, so the
+            # callback would never run. Repeat events are ignored by the
+            # Python guard in each callback.
+            count: '>1'
             trigger-on-count: True
         callback:
             module: 'test_module'
@@ -91,7 +92,7 @@ ami-monitor:
                     Node: '456'
                     EventValue: '1,123RU'
             # Same as ami-connected: fire on the first event only.
-            count: '>0'
+            count: '>1'
             trigger-on-count: True
         callback:
             module: 'test_module'
@@ -115,7 +116,7 @@ ami-stop-123:
                     Event: 'RPT_ALINKS'
                     Node: '123'
                     EventValue: '^$'
-            count: '>0'
+            count: '>1'
         callback:
             module: 'test_module'
             method: 'check_after_disconnect'
