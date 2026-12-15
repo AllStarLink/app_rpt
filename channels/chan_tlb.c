@@ -1702,6 +1702,7 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 			q->chan = hangup_chan;
 			AST_LIST_INSERT_TAIL(&instp->hangupq, q, list);
 		} else {
+			ast_log(LOG_WARNING, "tlb: unable to queue hangup for %s\n", ast_channel_name(hangup_chan));
 			ast_channel_unref(hangup_chan);
 		}
 	}
