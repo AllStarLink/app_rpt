@@ -13,28 +13,28 @@ in a `configs/ast1` directory.
 
 The easy way is to use the `build-asl3` script from the
 `asl3-asterisk` repository. It builds and installs Asterisk with `app_rpt`,
-copies the tests from this repository into the test suite, and prepares a
-Python virtual environment.
+copies (or links) the tests from this repository into the test suite, and prepares
+a Python virtual environment.
 
-1. Put the source repositories in one parent directory:
+1. Put the source repositorie in one parent directory:
 
    ```text
    <parent>/
-     app_rpt/          # this repository
-     asterisk/
      asl3-asterisk/
-     testsuite/
    ```
 
-   `build-asl3` clones any missing repository.
+   `build-asl3` clones all necesary repositories.
 
 2. Build, install, and set up the test suite:
 
    ```bash
    cd asl3-asterisk
-   ./build-asl3 -t source build install
+   ./build-asl3 -l -t source build install
    ```
 
+   `-l` tells `build-asl3` to sumbolic link files in the build directory to the 
+        repository directory.  This is "optional", but recommended for iterative
+        developement.
    `-t` tells `build-asl3` to set up the test suite. The script:
 
    - clones the Asterisk test suite if needed,
@@ -118,7 +118,7 @@ Run all `app_rpt` tests:
 Run one `app_rpt` test:
 
 ```bash
-./runtests.py -t tests/apps/rpt/link_connection_test
+./runtests.py -t tests/apps/rpt/http_registration_ipv6
 ```
 
 Run all channel tests from this repository:
