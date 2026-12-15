@@ -61,9 +61,7 @@ the `testsuite` directory:
 
 ```bash
 # build-asl3 setup
-cd <parent>/testsuite-22.12.0+asl3-3.11.0
-# manual setup
-cd <parent>/testsuite
+cd <parent>/testsuite-22+asl3-3.11.0
 source .venv/bin/activate
 ```
 
