@@ -45,8 +45,8 @@ a Python virtual environment.
      lists,
    - installs the test suite prerequisites and creates `.venv`.
 
-3. The test suite is in `<parent>/testsuite-<asterisk-version>+asl3-<app_rpt-version>`.
-   For example: `testsuite-22.12.0+asl3-3.11.0`.
+3. The test suite is in `<parent>/testsuite-<testsuite-version>+asl3-<app_rpt-version>`.
+   For example: `testsuite-22+asl3-3.11.0`.
 
 The tests need the Asterisk binary and modules to be installed. Run as
 root, or as a user that can start Asterisk and write to `/tmp`.
@@ -67,7 +67,7 @@ If you do not use `build-asl3`:
    ```bash
    cp -r ../app_rpt/tests/apps/rpt tests/apps/
    cp -r ../app_rpt/tests/channels/chan_tlb tests/channels/
-   cp -r ../app_rpt/tests/channels/echolink tests/channels/
+   cp -r ../app_rpt/tests/channels/chan_echolink tests/channels/
    ```
 
    Copy only the channel test directories that exist in your checkout.
@@ -131,10 +131,10 @@ Run all channel tests from this repository:
 
 ```bash
 ./runtests.py -t tests/channels/chan_tlb
-./runtests.py -t tests/channels/echolink
+./runtests.py -t tests/channels/chan_echolink
 ```
 
-`./runtests.py -t tests/channels` runs all channel tests in the test suite,
+`./runtests.py -t tests/channels` Note: runs all channel tests in the test suite,
 including the built-in Asterisk channel tests.
 
 Run one channel test:
@@ -150,12 +150,12 @@ Test tests/apps/rpt/link_connection_test passed
 ```
 
 Test logs and Asterisk logs are under `asterisk-testsuite` in the selected
-root directory. The root is `/tmp` or `/var/tmp` (whichever has more free
+temporary directory. The directory is `/tmp` or `/var/tmp` (whichever has more free
 space), unless `AST_WORK_DIR` or `AST_TEST_ROOT` sets it. Runs are stored
 beneath the test's relative path:
 
 ```text
-<root>/asterisk-testsuite/<test-relative-path>/run_<number>/full.txt
+<tempdir>/asterisk-testsuite/<test-relative-path>/run_<number>/full.txt
 ```
 
 For a failed test, the logs are also archived in the test suite directory:
