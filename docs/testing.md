@@ -32,7 +32,7 @@ a Python virtual environment.
    ./build-asl3 -l -t source build install
    ```
 
-   `-l` tells `build-asl3` to sumbolic link files in the build directory to the 
+   `-l` tells `build-asl3` to symbolic link files in the build directory to the 
         repository directory.  This is "optional", but recommended for iterative
         developement.
    `-t` tells `build-asl3` to set up the test suite. The script:
