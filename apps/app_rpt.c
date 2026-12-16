@@ -8618,9 +8618,7 @@ static int stop_repeaters(void)
 
 		if (chan) {
 			ast_verb(4, "Hanging up channel %s\n", ast_channel_name(chan));
-			ast_channel_lock(chan);
 			ast_softhangup(chan, AST_SOFTHANGUP_EXPLICIT); /* Hanging up one channel will signal the thread to abort */
-			ast_channel_unlock(chan);
 			ast_channel_unref(chan);
 		}
 	}
