@@ -305,7 +305,6 @@ struct chan_simpleusb_pvt {
 	ast_mutex_t swap_lock;				   /* protects device swap state */
 	volatile sig_atomic_t stophidthread;   /* indicator to stop hid thread */
 	volatile sig_atomic_t stopaudiothread; /* indicator to stop audio thread */
-	volatile sig_atomic_t hid_exit;		   /* signal HID thread to exit its inner loop */
 	volatile sig_atomic_t audio_exit;	   /* signal audio thread to exit its inner loop */
 
 	/* EEPROM access variables */
@@ -1040,7 +1039,6 @@ static void simpleusb_set_sidetone_switch(struct chan_simpleusb_pvt *o, int enab
 static void simpleusb_usb_lost(struct chan_simpleusb_pvt *o)
 {
 	o->hasusb = 0;
-	o->hid_exit = 1;
 	o->audio_exit = 1;
 }
 
@@ -1270,7 +1268,7 @@ static void *hidthread(void *arg)
 		 * The timer can be interrupted by writing to
 		 * the pttkick pipe.
 		 */
-		while (!o->stophidthread && o->hasusb && !o->hid_exit) {
+		while (!o->stophidthread && o->hasusb) {
 			int gpio_write = 0;
 			time_t audio_time_now = 0;
 
@@ -1595,7 +1593,6 @@ static void *hidthread(void *arg)
 
 			ast_radio_time(&o->lasthidtime);
 		}
-		o->hid_exit = 0;
 		o->lasttx = 0;
 		ast_mutex_lock(&o->usblock);
 		o->hid_gpio_val &= ~o->hid_io_ptt;
@@ -1952,7 +1949,6 @@ static int simpleusb_call(struct ast_channel *c, const char *dest, int timeout)
 
 	o->stophidthread = 0;
 	o->stopaudiothread = 0;
-	o->hid_exit = 0;
 	o->audio_exit = 0;
 	o->audio_thread_ready = 0;
 
