@@ -2,3 +2,4 @@
 tests:
     - test: 'config_cli'
     - test: 'usb_mock'
+    - test: 'usb_mock_fast_reconnect'

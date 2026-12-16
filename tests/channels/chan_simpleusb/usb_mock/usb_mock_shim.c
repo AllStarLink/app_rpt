@@ -3,12 +3,19 @@
  *
  * The state file selected by SIMPLEUSB_MOCK_STATE contains "1" when the
  * mocked USB device is connected and "0" when it is disconnected.
+ *
+ * When SIMPLEUSB_MOCK_HOLD_READ is set, a read on an absent device blocks
+ * until the HID thread opens the device again. Event names go to the file
+ * selected by SIMPLEUSB_MOCK_EVENT_FILE.
  */
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 struct libusb_device;
@@ -96,6 +103,32 @@ struct ast_radio_pa_stream {
 static struct ast_radio_device mock_device;
 static int mock_initialized;
 static int mock_acquired;
+static volatile sig_atomic_t mock_read_waiting;
+static volatile sig_atomic_t mock_read_release;
+static volatile sig_atomic_t mock_hid_rearm;
+static int mock_hid_tid;
+
+static int mock_hold_read(void)
+{
+	const char *value = getenv("SIMPLEUSB_MOCK_HOLD_READ");
+	return value && value[0] && strcmp(value, "0") != 0;
+}
+
+static void mock_event(const char *text)
+{
+	const char *path = getenv("SIMPLEUSB_MOCK_EVENT_FILE");
+	int fd;
+
+	if (!path) {
+		return;
+	}
+	fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd >= 0) {
+		ssize_t result = write(fd, text, strlen(text));
+		(void) result;
+		close(fd);
+	}
+}
 
 static int mock_present(void)
 {
@@ -317,7 +350,16 @@ PaError ast_radio_pa_read(struct ast_radio_pa_stream *ps, short *buf, unsigned l
 		return -1;
 	}
 	if (!mock_present()) {
-		return -1;
+		if (!mock_hold_read()) {
+			return -1;
+		}
+		mock_read_waiting = 1;
+		mock_event("read_blocked\n");
+		while (!mock_read_release) {
+			usleep(1000);
+		}
+		mock_read_waiting = 0;
+		return -9987;
 	}
 	usleep(20000);
 	if (stop && *stop) {
@@ -333,6 +375,10 @@ PaError ast_radio_pa_write(struct ast_radio_pa_stream *ps, const short *data, un
 	(void) ps;
 	(void) data;
 	(void) frames;
+	/* In hold mode the audio thread must reach the read call. */
+	if (mock_hold_read()) {
+		return 0;
+	}
 	return mock_present() ? 0 : -1;
 }
 
@@ -347,8 +393,31 @@ int libusb_open(struct libusb_device *dev, struct libusb_device_handle **handle)
 	if (!dev || !handle || !mock_present()) {
 		return -4;
 	}
+	/* Mark that the HID thread reacquired the device during a held read. */
+	if (mock_hold_read() && mock_read_waiting) {
+		mock_hid_tid = (int) syscall(SYS_gettid);
+		mock_hid_rearm = 1;
+	}
 	*handle = (struct libusb_device_handle *) &mock_device;
 	return 0;
+}
+
+void ast_radio_time(time_t *second)
+{
+	struct timespec ts;
+
+	/* The first time call from the HID thread after reacquire releases the
+	 * held read. Pause the HID thread so the audio thread can update its
+	 * audio time stamp before the HID thread checks it again.
+	 */
+	if (mock_hold_read() && mock_hid_rearm && (int) syscall(SYS_gettid) == mock_hid_tid) {
+		mock_hid_rearm = 0;
+		mock_read_release = 1;
+		mock_event("hid_ready\n");
+		usleep(100000);
+	}
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	*second = ts.tv_sec;
 }
 
 int libusb_claim_interface(struct libusb_device_handle *dev_handle, int interface_number)
