@@ -1,10 +1,11 @@
 diff --git a/tests/channels/tests.yaml b/tests/channels/tests.yaml
 --- a/tests/channels/tests.yaml
 +++ b/tests/channels/tests.yaml
-@@ -2,5 +2,6 @@
+@@ -2,5 +2,7 @@
  tests:
      - dir: 'iax2'
      - dir: 'local'
      - dir: 'websocket'
      - dir: 'pjsip'
 +    - dir: 'chan_tlb'
++    - dir: 'chan_simpleusb'

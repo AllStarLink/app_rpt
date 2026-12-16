@@ -43,8 +43,9 @@ jobs:
         id: run-tests
         run: |
           cd /usr/src/testsuite
-          ./runtests.py -t tests/apps/rpt
-          ./runtests.py -t tests/channels/chan_tlb
+          ./runInVenv.sh ./runtests.py -t tests/apps/rpt
+          ./runInVenv.sh ./runtests.py -t tests/channels/chan_tlb
+          ./runInVenv.sh ./runtests.py -t tests/channels/chan_simpleusb
 
       - name: Collect testsuite logs
         if: failure() && steps.run-tests.outcome == 'failure'
