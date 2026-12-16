@@ -2157,6 +2157,7 @@ static void *simpleusb_audio_thread(void *arg)
 		if (!o->pa.active && start_stream(o) < 0) {
 			start_stream_failed = simpleusb_log_fault(o, start_stream_failed, "Channel %s: Failed to start audio stream\n", o->name);
 			simpleusb_usb_lost(o);
+			o->audio_exit = 0;
 			usleep(DEVICE_RETRY);
 			continue;
 		}
