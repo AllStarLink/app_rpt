@@ -4786,18 +4786,21 @@ static int remote_hangup_helper(struct rpt *myrpt, struct rpt_link *l)
 
 			ast_channel_lock(l->chan);
 			flags = ast_channel_softhangup_internal_flag(l->chan);
+
 			if (flags & AST_SOFTHANGUP_TIMEOUT) {
 				ast_channel_whentohangup_set(l->chan, &zero);
-			}
-			/*
-			 * AST_SOFTHANGUP_TIMEOUT may be combined with AST_SOFTHANGUP_DEV.
-			 * Clearing TIMEOUT alone leaves the channel unwritable, so the queued
-			 * DISCSTR is discarded by link_process_textq. Clear DEV as well for
-			 * delivery, but remember to restore it so its hangup request keeps
-			 * its meaning.
-			 */
-			if ((flags & AST_SOFTHANGUP_TIMEOUT) && (flags & AST_SOFTHANGUP_DEV)) {
-				restore_dev_hangup = 1;
+
+				/*
+				 * AST_SOFTHANGUP_TIMEOUT may be combined with AST_SOFTHANGUP_DEV.
+				 * Clearing TIMEOUT alone leaves the channel unwritable, so the queued
+				 * DISCSTR is discarded by link_process_textq. Clear DEV as well for
+				 * delivery, but remember to restore it so its hangup request keeps
+				 * its meaning.
+				 */
+
+				if (flags & AST_SOFTHANGUP_DEV) {
+					restore_dev_hangup = 1;
+				}
 			}
 			ast_channel_unlock(l->chan);
 			if (flags & AST_SOFTHANGUP_TIMEOUT) {
