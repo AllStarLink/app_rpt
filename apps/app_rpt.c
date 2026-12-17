@@ -4782,6 +4782,7 @@ static inline void hangup_link_chan(struct rpt *myrpt, struct rpt_link *l)
 static int remote_hangup_helper(struct rpt *myrpt, struct rpt_link *l)
 {
 	if (l->chan) {
+		int restore_dev_hangup = 0;
 		/*
 		 * Dialplan TIMEOUT(absolute) sets AST_SOFTHANGUP_TIMEOUT before we get
 		 * here. ast_write() drops frames while that hangup is pending, so
@@ -4796,12 +4797,23 @@ static int remote_hangup_helper(struct rpt *myrpt, struct rpt_link *l)
 
 			ast_channel_lock(l->chan);
 			flags = ast_channel_softhangup_internal_flag(l->chan);
-			if (flags == AST_SOFTHANGUP_TIMEOUT) {
+
+			if (flags & AST_SOFTHANGUP_TIMEOUT) {
 				ast_channel_whentohangup_set(l->chan, &zero);
+
+				/*
+				 * AST_SOFTHANGUP_TIMEOUT may be combined with AST_SOFTHANGUP_DEV.
+				 * Clearing TIMEOUT alone leaves the channel unwritable, so the queued
+				 * DISCSTR is discarded by link_process_textq. Clear DEV as well for
+				 * delivery, but remember to restore it so its hangup request keeps
+				 * its meaning.
+				 */
+
+				restore_dev_hangup = (flags & AST_SOFTHANGUP_DEV);
 			}
 			ast_channel_unlock(l->chan);
-			if (flags == AST_SOFTHANGUP_TIMEOUT) {
-				ast_channel_clear_softhangup(l->chan, AST_SOFTHANGUP_TIMEOUT);
+			if (flags & AST_SOFTHANGUP_TIMEOUT) {
+				ast_channel_clear_softhangup(l->chan, AST_SOFTHANGUP_TIMEOUT | (restore_dev_hangup ? AST_SOFTHANGUP_DEV : 0));
 				rpt_mutex_lock(&myrpt->lock);
 				rpt_link_queue_disconnect(l);
 				rpt_link_stop_retries(l);
@@ -4816,6 +4828,10 @@ static int remote_hangup_helper(struct rpt *myrpt, struct rpt_link *l)
 		ast_autoservice_start(l->pchan);
 		link_process_textq(myrpt, l);
 		ast_safe_sleep(l->chan, MSWAIT * 10); /* Allow the channel to send the text messages */
+		if (restore_dev_hangup && l->chan) {
+			ast_softhangup(l->chan, AST_SOFTHANGUP_DEV);
+			restore_dev_hangup = 0;
+		}
 
 		/*
 		 * Receiver path: peer may have sent !!DISCONNECT!! before or after HANGUP.
