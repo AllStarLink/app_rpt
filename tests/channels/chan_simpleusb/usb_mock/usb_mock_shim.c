@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
@@ -345,7 +346,9 @@ void ast_radio_pa_stop(struct ast_radio_pa_stream *ps)
 
 PaError ast_radio_pa_read(struct ast_radio_pa_stream *ps, short *buf, unsigned long frames, int timeout_ms, volatile sig_atomic_t *stop)
 {
-	(void) timeout_ms;
+	struct timespec start, now;
+	int64_t elapsed_ms = 0;
+
 	if (!ps || !ps->stream || !buf) {
 		return -1;
 	}
@@ -355,7 +358,16 @@ PaError ast_radio_pa_read(struct ast_radio_pa_stream *ps, short *buf, unsigned l
 		}
 		mock_read_waiting = 1;
 		mock_event("read_blocked\n");
+		clock_gettime(CLOCK_MONOTONIC, &start);
 		while (!mock_read_release) {
+			if (stop && *stop) {
+				break;
+			}
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			elapsed_ms = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
+			if (timeout_ms > 0 && elapsed_ms >= timeout_ms) {
+				break;
+			}
 			usleep(1000);
 		}
 		mock_read_waiting = 0;
