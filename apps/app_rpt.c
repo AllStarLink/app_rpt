@@ -4798,8 +4798,7 @@ static int remote_hangup_helper(struct rpt *myrpt, struct rpt_link *l)
 				 * its meaning.
 				 */
 
-				if (flags & AST_SOFTHANGUP_DEV) {
-					restore_dev_hangup = 1;
+				restore_dev_hangup = (flags & AST_SOFTHANGUP_DEV);
 				}
 			}
 			ast_channel_unlock(l->chan);
