@@ -199,6 +199,8 @@ class SimpleUsbUsbMockTest(TestCaseModule):
 
     @defer.inlineCallbacks
     def run_test(self, ami):
+        messages_path = self.ast[0].get_path('astlogdir', 'messages.txt')
+        fault_count = self.log_count(messages_path, FAULT_WAIT)
         channel_deferred = self.wait_for_event(
             ami, 'Newchannel',
             lambda event: event.get('channel') == CHANNEL)
@@ -214,10 +216,8 @@ class SimpleUsbUsbMockTest(TestCaseModule):
             raise AssertionError('Originate failed: %r' % (response,))
         channel_event = yield channel_deferred
         channel = channel_event['channel']
-        messages_path = self.ast[0].get_path('astlogdir', 'messages.txt')
 
         # Start with the device disconnected and wait for the first fault.
-        fault_count = self.log_count(messages_path, FAULT_WAIT)
         yield self.poll_log(messages_path, FAULT_WAIT, fault_count + 1,
                             'initial fault')
         output = yield self.cli(ami, 'susb active show')
