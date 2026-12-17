@@ -144,6 +144,14 @@ class SimpleUsbUsbMockTest(TestCaseModule):
         attempt()
         return deferred
 
+    def log_count(self, messages_path, text):
+        """Return the current number of matches for text in the messages log."""
+        try:
+            with open(messages_path, 'r', errors='ignore') as log_file:
+                return log_file.read().count(text)
+        except OSError:
+            return 0
+
     def poll_log(self, messages_path, text, count, context):
         """Wait until the Asterisk messages log contains text count times."""
         deferred = defer.Deferred()
@@ -209,31 +217,39 @@ class SimpleUsbUsbMockTest(TestCaseModule):
         messages_path = self.ast[0].get_path('astlogdir', 'messages.txt')
 
         # Start with the device disconnected and wait for the first fault.
-        yield self.poll_log(messages_path, FAULT_WAIT, 1, 'initial fault')
+        fault_count = self.log_count(messages_path, FAULT_WAIT)
+        yield self.poll_log(messages_path, FAULT_WAIT, fault_count + 1,
+                            'initial fault')
         output = yield self.cli(ami, 'susb active show')
         self.expect_in(output, DEVICE_UNASSIGNED, 'initial active show')
         output = yield self.cli(ami, 'susb tune rx')
         self.expect_in(output, TUNE_UNASSIGNED, 'initial tune rx')
 
         # Connect the mocked USB device and wait for acquisition and audio.
+        recovery_count = self.log_count(messages_path, RECOVERY)
         self._write_state(True)
-        yield self.poll_log(messages_path, RECOVERY, 1, 'connect recovery')
+        yield self.poll_log(messages_path, RECOVERY, recovery_count + 1,
+                            'connect recovery')
         yield self.poll_cli(ami, 'susb active show', DEVICE_ASSIGNED,
                             'connect active show')
         yield self.poll_cli(ami, 'susb tune rx', TUNE_ASSIGNED,
                             'connect tune rx')
 
         # Disconnect the device and wait for the audio fault and lease release.
+        fault_count = self.log_count(messages_path, FAULT_WAIT)
         self._write_state(False)
-        yield self.poll_log(messages_path, FAULT_WAIT, 2, 'disconnect fault')
+        yield self.poll_log(messages_path, FAULT_WAIT, fault_count + 1,
+                            'disconnect fault')
         yield self.poll_cli(ami, 'susb tune rx', TUNE_UNASSIGNED,
                             'disconnect tune rx')
         yield self.poll_cli(ami, 'susb active show', DEVICE_UNASSIGNED,
                             'disconnect active show')
 
         # Reconnect the device and wait for recovery and audio again.
+        recovery_count = self.log_count(messages_path, RECOVERY)
         self._write_state(True)
-        yield self.poll_log(messages_path, RECOVERY, 2, 'reconnect recovery')
+        yield self.poll_log(messages_path, RECOVERY, recovery_count + 1,
+                            'reconnect recovery')
         yield self.poll_cli(ami, 'susb active show', DEVICE_ASSIGNED,
                             'reconnect active show')
         yield self.poll_cli(ami, 'susb tune rx', TUNE_ASSIGNED,
