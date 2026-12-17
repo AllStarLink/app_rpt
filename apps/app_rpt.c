@@ -2630,11 +2630,20 @@ static void *attempt_reconnect(struct rpt *myrpt, struct rpt_link *l)
 	l->rxlingertimer = RX_LINGER_TIME;
 	l->newkeytimer = NEWKEYTIME;
 	l->link_newkey = RADIO_KEY_NOT_ALLOWED;
-	l->chan = ast_request(deststr, cap, NULL, NULL, tele, NULL);
-	ao2_ref(cap, -1);
+	/*
+	 * Keep l->chan NULL until the stale textq is cleared under myrpt->lock, so another
+	 * thread cannot queue a fresh key query into the queue we are discarding (or free frames
+	 * we are still traversing).
+	 */
+	rpt_mutex_lock(&myrpt->lock);
 	while ((f1 = AST_LIST_REMOVE_HEAD(&l->textq, frame_list))) {
 		ast_frfree(f1);
 	}
+	rpt_mutex_unlock(&myrpt->lock);
+
+	l->chan = ast_request(deststr, cap, NULL, NULL, tele, NULL);
+	ao2_ref(cap, -1);
+
 	if (l->chan) {
 		if (rpt_make_call(l->chan, tele, 999, deststr, "Remote Rx", "attempt_reconnect", myrpt->name, l->name)) {
 			struct ast_channel *chan;
