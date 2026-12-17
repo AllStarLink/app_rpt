@@ -4785,11 +4785,11 @@ static int remote_hangup_helper(struct rpt *myrpt, struct rpt_link *l)
 
 			ast_channel_lock(l->chan);
 			flags = ast_channel_softhangup_internal_flag(l->chan);
-			if (flags == AST_SOFTHANGUP_TIMEOUT) {
+			if (flags & AST_SOFTHANGUP_TIMEOUT) {
 				ast_channel_whentohangup_set(l->chan, &zero);
 			}
 			ast_channel_unlock(l->chan);
-			if (flags == AST_SOFTHANGUP_TIMEOUT) {
+			if (flags & AST_SOFTHANGUP_TIMEOUT) {
 				ast_channel_clear_softhangup(l->chan, AST_SOFTHANGUP_TIMEOUT);
 				rpt_mutex_lock(&myrpt->lock);
 				rpt_link_queue_disconnect(l);
