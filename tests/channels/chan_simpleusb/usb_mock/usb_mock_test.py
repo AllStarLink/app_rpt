@@ -41,7 +41,7 @@ class SimpleUsbUsbMockTest(TestCaseModule):
         self._write_state(False)
 
         shim_c = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), 'usb_mock_shim.c')
+            os.path.dirname(os.path.abspath(__file__)), '..', 'usb_mock_shim.c')
         shim_so = os.path.join(
             self._temporary_directory.name, 'usb_mock_shim.so')
         subprocess.run(
