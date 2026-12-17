@@ -2161,7 +2161,9 @@ static void handle_link_data(struct rpt *myrpt, struct rpt_link *mylink, char *s
 			wf.data.ptr = tmp1;
 			wf.datalen = strlen(tmp1) + 1;
 			if (mylink->chan) {
+				rpt_mutex_lock(&myrpt->lock);
 				rpt_qwrite(mylink, &wf);
+				rpt_mutex_unlock(&myrpt->lock);
 			}
 			return;
 		}
@@ -3676,7 +3678,6 @@ static inline int periodic_process_link(struct rpt *myrpt, struct rpt_link *l, c
 		ast_str_set(&lstr, 0, "%s", "L ");
 		rpt_mutex_lock(&myrpt->lock);
 		__mklinklist(myrpt, l, &lstr, USE_FORMAT_RPT_LINK);
-		rpt_mutex_unlock(&myrpt->lock);
 		if (l->chan) {
 			struct ast_frame lf = {
 				.frametype = AST_FRAME_TEXT,
@@ -3688,6 +3689,7 @@ static inline int periodic_process_link(struct rpt *myrpt, struct rpt_link *l, c
 			rpt_qwrite(l, &lf);
 			ast_debug(7, "@@@@ node %s sent node string %s to node %s\n", myrpt->name, ast_str_buffer(lstr), l->name);
 		}
+		rpt_mutex_unlock(&myrpt->lock);
 		ast_free(lstr);
 	}
 	if (l->link_newkey == RADIO_KEY_ALLOWED_REDUNDANT) {
