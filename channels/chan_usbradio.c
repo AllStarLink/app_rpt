@@ -1209,7 +1209,7 @@ static void *hidthread(void *arg)
 		ast_radio_time(&o->lasthidtime);
 
 		/* Prior device teardown */
-		usbradio_usb_lost(o);
+		o->hasusb = 0;
 
 		if (usb_handle) {
 			libusb_close(usb_handle);
@@ -1395,6 +1395,17 @@ static void *hidthread(void *arg)
 			o->eepromctl = 1;
 		}
 		ast_mutex_unlock(&o->eepromlock);
+
+		/* Wait for the audio thread to acknowledge a USB-loss exit request
+		 * before publishing the replacement stream. An exit request for an
+		 * existing stream is cleared by the audio thread after cleanup.
+		 */
+		while (!o->stophid && o->audio_exit) {
+			usleep(10000);
+		}
+		if (o->stophid) {
+			break;
+		}
 
 		if (usbradio_start_audio(o) < 0) {
 			start_audio_failed = usbradio_log_fault(o, start_audio_failed, "Channel %s: Unable to start audio stream\n", o->name);
@@ -2232,6 +2243,10 @@ static void *usbradio_audio_thread(void *arg)
 		ast_radio_time(&o->lastaudiotime);
 
 		if (!o->hasusb) {
+			if (o->audio_exit) {
+				stream_cleanup(o);
+				o->audio_exit = 0;
+			}
 			usbradio_swap_audio_stopped(o);
 			usleep(DEVICE_RETRY);
 			continue;
@@ -2764,8 +2779,8 @@ static void *usbradio_audio_thread(void *arg)
 
 			ast_queue_frame(o->owner, f);
 		}
-		o->audio_exit = 0;
 		stream_cleanup(o);
+		o->audio_exit = 0;
 	}
 
 	stream_cleanup(o);
