@@ -4799,7 +4799,6 @@ static int remote_hangup_helper(struct rpt *myrpt, struct rpt_link *l)
 				 */
 
 				restore_dev_hangup = (flags & AST_SOFTHANGUP_DEV);
-				}
 			}
 			ast_channel_unlock(l->chan);
 			if (flags & AST_SOFTHANGUP_TIMEOUT) {
