@@ -69,6 +69,12 @@ int linkcount(struct rpt *myrpt);
 /*! \brief Considers repeater received RSSI and all voter link RSSI information and set values in myrpt structure. */
 void FindBestRssi(struct rpt *myrpt);
 
+/*! \brief forward dtmf to all connected links
+	\param myrpt Repeater structure
+	\param mylink Link to exclude from forwarding
+	\param c DTMF character to forward
+	\note myrpt->lock must NOT be held when calling this function
+ */
 void do_dtmf_phone(struct rpt *myrpt, struct rpt_link *mylink, char c);
 
 /*! \brief Send rx rssi out on all links. */

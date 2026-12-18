@@ -2257,10 +2257,10 @@ static void handle_link_data(struct rpt *myrpt, struct rpt_link *mylink, char *s
 		if (myrpt->p.propagate_dtmf) {
 			do_dtmf_local(myrpt, c);
 		}
+		rpt_mutex_unlock(&myrpt->lock);
 		if (myrpt->p.propagate_phonedtmf) {
 			do_dtmf_phone(myrpt, mylink, c);
 		}
-		rpt_mutex_unlock(&myrpt->lock);
 		return;
 	} else if (((myrpt->inpadtest) || (c != myrpt->p.endchar)) && (myrpt->rem_dtmfidx >= 0)) {
 		time(&myrpt->rem_dtmf_time);
