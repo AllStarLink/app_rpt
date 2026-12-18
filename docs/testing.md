@@ -43,7 +43,8 @@ a Python virtual environment.
    - applies `tests/apps/tests_apps.diff` and
      `tests/channels/tests_channels.diff` to add the tests to the test
      lists,
-   - installs the test suite prerequisites and creates `.venv`.
+   - installs the test suite prerequisites .
+   - creates `.venv`.
 
 3. The test suite is in `<parent>/testsuite-<testsuite-version>+asl3-<app_rpt-version>`.
    For example: `testsuite-22+asl3-3.11.0`.
@@ -53,48 +54,53 @@ root, or as a user that can start Asterisk and write to `/tmp`.
 
 ## Run the tests
 
-Run all commands from the test suite directory. Activate the virtual
-environment first:
+For successful tests, there must be no active asterisk process running.
+The test suite will spin up it's own isolated instances as required.
 
-For a `build-asl3` setup, use the versioned directory. For manual setup, use
-the `testsuite` directory:
+Run all commands from the test suite directory.
+
+For a `build-asl3` setup, use the versioned directory.
+
+Use `./runInVenv.sh` before the command instead of activating
+the venv environment while running tests.
+
+```bash
+./runInVenv.sh ./runtests.py -t tests/apps/rpt
+./runInVenv.sh ./runtests.py -t tests/channels/chan_echolink
+```
+
+Or activate the the venv: 
 
 ```bash
 # build-asl3 setup
 cd <parent>/testsuite-22+asl3-3.11.0
 source .venv/bin/activate
-```
-
-You can also use `./runInVenv.sh` before the command instead of activating
-the environment.
-
-```bash
-./runInVenv.sh ./runtests.py -t tests/apps/rpt
+./runtests.py -t tests/apps/rpt
 ```
 
 List the tests:
 
 ```bash
-./runtests.py -l
+./runInVenv.sh ./runtests.py -l
 ```
 
 Run all `app_rpt` tests:
 
 ```bash
-./runtests.py -t tests/apps/rpt
+./runInVenv.sh ./runtests.py -t tests/apps/rpt
 ```
 
 Run one `app_rpt` test:
 
 ```bash
-./runtests.py -t tests/apps/rpt/http_registration_ipv6
+./runInVenv.sh ./runtests.py -t tests/apps/rpt/http_registration_ipv6
 ```
 
 Run all channel tests from this repository:
 
 ```bash
-./runtests.py -t tests/channels/chan_tlb
-./runtests.py -t tests/channels/chan_echolink
+./runInVenv.sh ./runtests.py -t tests/channels/chan_tlb
+./runInVenv.sh ./runtests.py -t tests/channels/chan_echolink
 ```
 
 `./runtests.py -t tests/channels` Note: runs all channel tests in the test suite,
@@ -103,7 +109,7 @@ including the built-in Asterisk channel tests.
 Run one channel test:
 
 ```bash
-./runtests.py -t tests/channels/chan_tlb/single_call
+./runInVenv.sh ./runtests.py -t tests/channels/chan_tlb/single_call
 ```
 
 The result is printed at the end of the run. For example:
