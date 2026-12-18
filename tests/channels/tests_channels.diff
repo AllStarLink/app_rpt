@@ -8,6 +8,6 @@ diff --git a/tests/channels/tests.yaml b/tests/channels/tests.yaml
      - dir: 'websocket'
      - dir: 'pjsip'
 +    - dir: 'chan_simpleusb'
-+    - dir: 'echolink'
++    - dir: 'chan_echolink'
 +    - dir: 'chan_tlb'
 
