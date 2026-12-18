@@ -1,0 +1,31 @@
+testinfo:
+    summary: 'Verify chan_simpleusb audio thread resync after a fast USB reconnect'
+    description: |+
+        'Preloads the USB mock shim in held-read mode. Starts an active SimpleUSB
+        channel with the mocked device connected. The device is disconnected
+        while the audio thread is inside a read call. The device connects again
+        before the HID thread reacquires it, so the HID thread sees the audio
+        read stall and restarts the device while the audio thread is still in
+        the old read. The test checks that the audio thread replays the device
+        state change and starts a new stream with a recovery log.'
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'usb_mock_fast_reconnect_test.SimpleUsbFastReconnectTest'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 30
+
+properties:
+    tags:
+        - channels
+        - chan_simpleusb
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'chan_simpleusb'
+        - asterisk: 'res_usbradio'
+        - asterisk: 'codec_ulaw'

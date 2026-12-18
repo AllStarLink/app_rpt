@@ -1,0 +1,5 @@
+# Enter tests here in the order they should be considered for execution:
+tests:
+    - test: 'config_cli'
+    - test: 'usb_mock'
+    - test: 'usb_mock_fast_reconnect'
