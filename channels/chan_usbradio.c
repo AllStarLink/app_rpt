@@ -197,6 +197,7 @@ struct chan_usbradio_pvt {
 	pthread_t audiothread;
 	int stophid;
 	volatile sig_atomic_t stopaudiothread;
+	volatile sig_atomic_t audio_exit; /* signal audio thread to exit its inner loop */
 	volatile sig_atomic_t hasusb; /* HID/audio liveness; not a bit-field (cross-thread) */
 	char audio_thread_ready;
 	time_t lastaudiotime;
@@ -999,6 +1000,13 @@ static int usbradio_swap_hid_wait(struct chan_usbradio_pvt *o)
 	return swapping;
 }
 
+/*! \brief Mark the USB device as gone and tell the audio thread to retry */
+static void usbradio_usb_lost(struct chan_usbradio_pvt *o)
+{
+	o->hasusb = 0;
+	o->audio_exit = 1;
+}
+
 static int usbradio_swap_ready(struct chan_usbradio_pvt *o)
 {
 	int ready;
@@ -1262,7 +1270,7 @@ static void *hidthread(void *arg)
 			pipe_failed = usbradio_log_fault(o, pipe_failed, "Channel %s: Is not able to create a pipe\n", o->name);
 			libusb_close(usb_handle);
 			usb_handle = NULL;
-			o->hasusb = 0;
+			usbradio_usb_lost(o);
 			/* Stay in hidthread and retry; call() only starts the thread once. */
 			usleep(500000);
 			continue;
@@ -1388,6 +1396,17 @@ static void *hidthread(void *arg)
 		}
 		ast_mutex_unlock(&o->eepromlock);
 
+		/* Wait for the audio thread to acknowledge a USB-loss exit request
+		 * before publishing the replacement stream. An exit request for an
+		 * existing stream is cleared by the audio thread after cleanup.
+		 */
+		while (!o->stophid && o->audio_exit) {
+			usleep(10000);
+		}
+		if (o->stophid) {
+			break;
+		}
+
 		if (usbradio_start_audio(o) < 0) {
 			start_audio_failed = usbradio_log_fault(o, start_audio_failed, "Channel %s: Unable to start audio stream\n", o->name);
 			usleep(500000);
@@ -1422,7 +1441,7 @@ static void *hidthread(void *arg)
 				ast_radio_time(&audio_time_now);
 				if ((audio_time_now - o->lastaudiotime) > 3) {
 					usbradio_log_fault(o, 0, "Channel %s: Audio process has died or is not responding.\n", o->name);
-					o->hasusb = 0;
+					usbradio_usb_lost(o);
 					break;
 				}
 			}
@@ -1751,7 +1770,7 @@ static int soundcard_writeframe(struct chan_usbradio_pvt *o, short *data)
 	if (res < 0 && res != paOutputUnderflowed) {
 		usbradio_log_fault(o, 0, "Channel %s: PortAudio write failed (%s); restarting audio stream\n", o->name, Pa_GetErrorText(res));
 		/* Force HID reinit so recovery log clears the latch. */
-		o->hasusb = 0;
+		usbradio_usb_lost(o);
 		ast_radio_pa_stop(&o->pa);
 		return 0;
 	}
@@ -1983,6 +2002,7 @@ static int usbradio_call(struct ast_channel *c, const char *dest, int timeout)
 	}
 	if (o->audiothread == AST_PTHREADT_NULL) {
 		o->stopaudiothread = 0;
+		o->audio_exit = 0;
 		o->audio_thread_ready = 0;
 		ast_radio_time(&o->lastaudiotime);
 		if (ast_pthread_create(&o->audiothread, NULL, usbradio_audio_thread, o)) {
@@ -2223,6 +2243,10 @@ static void *usbradio_audio_thread(void *arg)
 		ast_radio_time(&o->lastaudiotime);
 
 		if (!o->hasusb) {
+			if (o->audio_exit) {
+				stream_cleanup(o);
+				o->audio_exit = 0;
+			}
 			usbradio_swap_audio_stopped(o);
 			usleep(DEVICE_RETRY);
 			continue;
@@ -2230,7 +2254,8 @@ static void *usbradio_audio_thread(void *arg)
 
 		if (!o->pa.active && usbradio_start_audio(o) < 0) {
 			usbradio_log_fault(o, 0, "Channel %s: Failed to start audio stream\n", o->name);
-			o->hasusb = 0;
+			usbradio_usb_lost(o);
+			o->audio_exit = 0;
 			usleep(DEVICE_RETRY);
 			continue;
 		}
@@ -2245,12 +2270,12 @@ static void *usbradio_audio_thread(void *arg)
 		last_frame_time = ast_radio_tvnow();
 		txq_threshold_logged = 0;
 
-		while (!o->stopaudiothread && o->hasusb) {
+		while (!o->stopaudiothread && o->hasusb && !o->audio_exit) {
 			if (o->lasthidtime) {
 				ast_radio_time(&now);
 				if ((now - o->lasthidtime) > 3) {
 					usbradio_log_fault(o, 0, "Channel %s: HID process has died or is not responding.\n", o->name);
-					o->hasusb = 0;
+					usbradio_usb_lost(o);
 					stream_cleanup(o);
 					break;
 				}
@@ -2291,7 +2316,7 @@ static void *usbradio_audio_thread(void *arg)
 				} else {
 					usbradio_log_fault(o, 0, "Channel %s: PortAudio read failed (%s); restarting audio stream\n", o->name,
 						Pa_GetErrorText(pa_res));
-					o->hasusb = 0;
+					usbradio_usb_lost(o);
 					stream_cleanup(o);
 					break;
 				}
@@ -2316,7 +2341,7 @@ static void *usbradio_audio_thread(void *arg)
 			if (frames_available < 0) {
 				ast_debug(2, "Channel %s: Pa_GetStreamWriteAvailable error %s\n", o->name, Pa_GetErrorText(frames_available));
 				o->usb_faulted = 1;
-				o->hasusb = 0;
+				usbradio_usb_lost(o);
 				stream_cleanup(o);
 				break;
 			}
@@ -2379,7 +2404,7 @@ static void *usbradio_audio_thread(void *arg)
 			if (num_frames && ast_tvdiff_ms(ast_radio_tvnow(), last_frame_time) > MAX_FRAME_DELAY) {
 				usbradio_log_fault(o, 0, "Channel %s: Audio thread has not drained TX for over %d ms, restarting stream.\n",
 					o->name, MAX_FRAME_DELAY);
-				o->hasusb = 0;
+				usbradio_usb_lost(o);
 				stream_cleanup(o);
 				break;
 			}
@@ -2755,6 +2780,7 @@ static void *usbradio_audio_thread(void *arg)
 			ast_queue_frame(o->owner, f);
 		}
 		stream_cleanup(o);
+		o->audio_exit = 0;
 	}
 
 	stream_cleanup(o);
@@ -3099,8 +3125,8 @@ static int usb_device_swap(int fd, const char *other)
 	/* Stop both device handles while retaining their shared leases */
 	usbradio_swap_begin(o);
 	usbradio_swap_begin(p);
-	o->hasusb = 0;
-	p->hasusb = 0;
+	usbradio_usb_lost(o);
+	usbradio_usb_lost(p);
 	kickptt(o);
 	kickptt(p);
 
