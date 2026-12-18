@@ -332,7 +332,15 @@ void do_dtmf_phone(struct rpt *myrpt, struct rpt_link *mylink, char c)
 {
 	struct rpt_link *l;
 	struct ao2_iterator l_it;
+	struct ast_channel **chans;
+	int i, n = 0;
 
+	rpt_mutex_lock(&myrpt->lock);
+	chans = ast_calloc(ao2_container_count(myrpt->links), sizeof(*chans));
+	if (!chans) {
+		rpt_mutex_unlock(&myrpt->lock);
+		return;
+	}
 	/* go thru all the links */
 	RPT_LIST_TRAVERSE(myrpt->links, l, l_it) {
 		if (!l->phonemode) {
@@ -343,10 +351,19 @@ void do_dtmf_phone(struct rpt *myrpt, struct rpt_link *mylink, char c)
 			continue;
 		}
 		if (l->chan) {
-			ast_senddigit(l->chan, c, 0);
+			chans[n++] = ast_channel_ref(l->chan);
 		}
 	}
 	ao2_iterator_destroy(&l_it);
+	rpt_mutex_unlock(&myrpt->lock);
+
+	for (i = 0; i < n; i++) {
+		if (chans[i]) {
+			ast_senddigit(chans[i], c, 0);
+			ast_channel_unref(chans[i]);
+		}
+	}
+	ast_free(chans);
 }
 
 void rssi_send(struct rpt *myrpt)
