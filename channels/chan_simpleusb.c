@@ -305,6 +305,7 @@ struct chan_simpleusb_pvt {
 	ast_mutex_t swap_lock;				   /* protects device swap state */
 	volatile sig_atomic_t stophidthread;   /* indicator to stop hid thread */
 	volatile sig_atomic_t stopaudiothread; /* indicator to stop audio thread */
+	volatile sig_atomic_t audio_exit;	   /* signal audio thread to exit its inner loop */
 
 	/* EEPROM access variables */
 	unsigned short eeprom[EEPROM_USER_LEN];
@@ -1034,6 +1035,13 @@ static void simpleusb_set_sidetone_switch(struct chan_simpleusb_pvt *o, int enab
 	ast_mutex_unlock(&o->device_lock);
 }
 
+/*! \brief Mark the USB device as gone and tell both threads to retry */
+static void simpleusb_usb_lost(struct chan_simpleusb_pvt *o)
+{
+	o->hasusb = 0;
+	o->audio_exit = 1;
+}
+
 /*! \brief Find and initialize the audio device
  * \param o pointer to private struct
  */
@@ -1211,7 +1219,7 @@ static void *hidthread(void *arg)
 		}
 		if (pipe2(o->pttkick, O_NONBLOCK) == -1) {
 			pipe_failed = simpleusb_log_fault(o, pipe_failed, "Channel %s: Is not able to create a pipe\n", o->name);
-			o->hasusb = 0;
+			simpleusb_usb_lost(o);
 			libusb_close(usb_handle);
 			usb_handle = NULL;
 			simpleusb_release_device(o);
@@ -1270,7 +1278,7 @@ static void *hidthread(void *arg)
 				ast_radio_time(&audio_time_now);
 				if ((audio_time_now - o->lastaudiotime) > 1) {
 					simpleusb_log_fault(o, 0, "Channel %s: Audio process has died or is not responding.\n", o->name);
-					o->hasusb = 0;
+					simpleusb_usb_lost(o);
 					break;
 				}
 			}
@@ -1941,6 +1949,7 @@ static int simpleusb_call(struct ast_channel *c, const char *dest, int timeout)
 
 	o->stophidthread = 0;
 	o->stopaudiothread = 0;
+	o->audio_exit = 0;
 	o->audio_thread_ready = 0;
 
 	ast_radio_time(&o->lasthidtime);
@@ -2143,7 +2152,8 @@ static void *simpleusb_audio_thread(void *arg)
 
 		if (!o->pa.active && start_stream(o) < 0) {
 			start_stream_failed = simpleusb_log_fault(o, start_stream_failed, "Channel %s: Failed to start audio stream\n", o->name);
-			o->hasusb = 0;
+			simpleusb_usb_lost(o);
+			o->audio_exit = 0;
 			usleep(DEVICE_RETRY);
 			continue;
 		}
@@ -2155,14 +2165,14 @@ static void *simpleusb_audio_thread(void *arg)
 		simpleusb_log_usb_recovered(o);
 		last_frame_time = ast_radio_tvnow();
 
-		while (!o->stopaudiothread && o->hasusb) {
+		while (!o->stopaudiothread && o->hasusb && !o->audio_exit) {
 			/* check if the hid thread is still processing */
 			if (o->lasthidtime) {
 				ast_radio_time(&now);
 				if ((now - o->lasthidtime) > 1) {
 					simpleusb_log_fault(o, 0, "Channel %s: HID process has died or is not responding.\n", o->name);
 					usleep(DEVICE_RETRY);
-					o->hasusb = 0;
+					simpleusb_usb_lost(o);
 					stream_cleanup(o);
 					break;
 				}
@@ -2262,7 +2272,7 @@ static void *simpleusb_audio_thread(void *arg)
 				if (frames_available < 0) {
 					ast_debug(2, "Pa_GetStreamWriteAvailable error %s", Pa_GetErrorText(frames_available));
 					o->usb_faulted = 1;
-					o->hasusb = 0;
+					simpleusb_usb_lost(o);
 					stream_cleanup(o);
 					break;
 				}
@@ -2365,7 +2375,7 @@ static void *simpleusb_audio_thread(void *arg)
 										 */
 										ast_debug(2, "Pa_WriteStream error %s", Pa_GetErrorText(res));
 										o->usb_faulted = 1;
-										o->hasusb = 0;
+										simpleusb_usb_lost(o);
 										stream_cleanup(o);
 										break;
 									}
@@ -2414,7 +2424,7 @@ static void *simpleusb_audio_thread(void *arg)
 							 * all other errors require restart
 							 */
 							ast_debug(2, "Pa_WriteStream error %s", Pa_GetErrorText(res));
-							o->hasusb = 0;
+							simpleusb_usb_lost(o);
 							stream_cleanup(o);
 							break;
 						}
@@ -2425,7 +2435,7 @@ static void *simpleusb_audio_thread(void *arg)
 
 			if (num_frames && (ast_tvdiff_ms(ast_radio_tvnow(), last_frame_time) > MAX_FRAME_DELAY)) {
 				simpleusb_log_fault(o, 0, "Audio thread has not processed audio for over %d ms, restarting stream.\n", MAX_FRAME_DELAY);
-				o->hasusb = 0;
+				simpleusb_usb_lost(o);
 				stream_cleanup(o);
 				break;
 			}
@@ -2450,7 +2460,7 @@ static void *simpleusb_audio_thread(void *arg)
 				} else {
 					simpleusb_log_fault(o, 0, "Channel %s: PortAudio read failed (%s); restarting audio stream\n", o->name,
 						Pa_GetErrorText(res));
-					o->hasusb = 0;
+					simpleusb_usb_lost(o);
 					stream_cleanup(o);
 					break; /* Close the stream and retry */
 				}
@@ -2745,6 +2755,7 @@ static void *simpleusb_audio_thread(void *arg)
 				ast_queue_frame(o->owner, f);
 			}
 		}
+		o->audio_exit = 0;
 		stream_cleanup(o);
 	}
 	stream_cleanup(o);
@@ -3072,8 +3083,8 @@ static int usb_device_swap(int fd, const char *other)
 	ast_mutex_lock(&usb_dev_lock);
 	simpleusb_swap_begin(o);
 	simpleusb_swap_begin(p);
-	o->hasusb = 0;
-	p->hasusb = 0;
+	simpleusb_usb_lost(o);
+	simpleusb_usb_lost(p);
 	ast_mutex_unlock(&usb_dev_lock);
 	kickptt(o);
 	kickptt(p);
