@@ -332,6 +332,7 @@ void do_dtmf_phone(struct rpt *myrpt, struct rpt_link *mylink, char c)
 {
 	struct rpt_link *l;
 	struct ao2_iterator l_it;
+	struct ast_channel **chans;
 	int i, n = 0;
 
 	rpt_mutex_lock(&myrpt->lock);
