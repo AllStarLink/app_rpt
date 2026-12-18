@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+
+import logging
+import socket
+import socketserver
+import struct
+import sys
+import threading
+import time
+
+from twisted.internet import reactor
+
+sys.path.append("lib/python")
+
+from asterisk.test_case import TestCase
+
+LOGGER = logging.getLogger(__name__)
+
+ASTERISK_IP = "127.0.0.1"
+AUDIO_PORT = 19998
+CONTROL_PORT = AUDIO_PORT + 1
+DIRECTORY_PORT = 5200
+TEXT_PREFIX = b"oNDATA"
+WELCOME_TEXT = b"Welcome to AllStar Node 1999"
+NODE_MESSAGE = b"EchoLink integration test"
+
+
+def make_sdes(callsign, name):
+    item = (callsign + " " + name).encode("ascii")
+    entries = bytes((2, len(item))) + item + b"\x00\x00"
+    sdes_length = 8 + len(entries)
+    padding = (-sdes_length) % 4
+    header = 0xE1 if padding else 0xC1
+    sdes = bytes((header, 202)) + struct.pack("!H", (sdes_length + padding) // 4 - 1)
+    sdes += b"\x00\x00\x00\x00" + entries
+    if padding:
+        sdes += bytes(padding)
+        sdes = sdes[:-1] + bytes((padding,))
+    return b"\xC0\xC9\x00\x01\x00\x00\x00\x00" + sdes
+
+
+def make_bye(reason="bye"):
+    body = b"\x00\x00\x00\x00"
+    reason = reason.encode("ascii")
+    if reason:
+        body += bytes((len(reason),)) + reason
+    padding = (-(4 + len(body))) % 4
+    if padding:
+        body += bytes(padding - 1) + bytes((padding,))
+    header = (3 << 6) | (0x20 if padding else 0) | 1
+    rtcp = bytes((header, 203)) + struct.pack("!H", (4 + len(body)) // 4 - 1) + body
+    return b"\xC0\xC9\x00\x01\x00\x00\x00\x00" + rtcp
+
+
+class DirectoryRequestHandler(socketserver.BaseRequestHandler):
+    entries = (
+        b"PEER1\nPeer One [ON 00:00]\n123001\n127.0.0.2\n"
+        b"PEER2\nPeer Two [ON 00:00]\n123002\n127.0.0.3\n"
+    )
+
+    def handle(self):
+        request = self.request.recv(1024)
+        if request.startswith(b"F"):
+            self.request.sendall(b"@@@\n8\n" + self.entries + b"+++\n")
+            self.server.directory_sent.set()
+        else:
+            self.request.sendall(b"OK")
+
+
+class DirectoryServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__((ASTERISK_IP, DIRECTORY_PORT), DirectoryRequestHandler)
+        self.directory_sent = threading.Event()
+        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.shutdown()
+        self.server_close()
+        self.thread.join(timeout=2)
+
+
+class EchoLinkPeer:
+    def __init__(self, address, callsign, name):
+        self.address = address
+        self.callsign = callsign
+        self.name = name
+        self.audio = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.audio.bind((address, AUDIO_PORT))
+        self.control.bind((address, CONTROL_PORT))
+
+    def _recv_control(self, timeout):
+        self.control.settimeout(max(0.01, timeout))
+        packet, _ = self.control.recvfrom(2048)
+        return packet
+
+    def send_connect_request(self):
+        packet = make_sdes(self.callsign, self.name)
+        self.control.sendto(packet, (ASTERISK_IP, CONTROL_PORT))
+
+    def receive_connect_request(self, timeout=8):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            packet = self._recv_control(deadline - time.monotonic())
+            if len(packet) >= 10 and (packet[0] >> 6) == 3 \
+                    and packet[1] == 201 and packet[9] == 202:
+                if b"N0TEST" not in packet:
+                    raise AssertionError(
+                        "Asterisk connect request did not contain its callsign: %r" % packet)
+                return packet
+        raise AssertionError("Asterisk did not send an EchoLink connect request")
+
+    def reply_to_connect(self):
+        packet = make_sdes(self.callsign, self.name)
+        self.control.sendto(packet, (ASTERISK_IP, CONTROL_PORT))
+
+    def send_bye(self):
+        packet = make_bye()
+        for _ in range(3):
+            self.control.sendto(packet, (ASTERISK_IP, CONTROL_PORT))
+
+    def receive_bye(self, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            packet = self._recv_control(deadline - time.monotonic())
+            if len(packet) >= 10 and packet[9] == 203:
+                return packet
+        raise AssertionError("Asterisk did not send an EchoLink disconnect")
+
+    def send_text(self, message):
+        packet = TEXT_PREFIX + self.callsign.encode("ascii") + b">" + message + b"\r\n"
+        self.audio.sendto(packet, (ASTERISK_IP, AUDIO_PORT))
+
+    def receive_audio_text(self, expected, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.audio.settimeout(max(0.01, deadline - time.monotonic()))
+            packet, _ = self.audio.recvfrom(2048)
+            if expected in packet:
+                return packet
+        raise AssertionError("Did not receive expected EchoLink text: %r" % expected)
+
+    def assert_no_audio_text(self, unexpected, timeout=0.3):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.audio.settimeout(max(0.01, deadline - time.monotonic()))
+            try:
+                packet, _ = self.audio.recvfrom(2048)
+            except socket.timeout:
+                return
+            if unexpected in packet:
+                raise AssertionError("EchoLink text was reflected to its sender")
+
+    def drain(self):
+        for sock in (self.control, self.audio):
+            sock.settimeout(0.05)
+            while True:
+                try:
+                    sock.recvfrom(4096)
+                except socket.timeout:
+                    break
+
+    def close(self):
+        self.audio.close()
+        self.control.close()
+
+
+class EchoLinkInboundOutboundTest(TestCase):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+        self.event_condition = threading.Condition()
+        self.active_channels = set()
+        self.up_channels = set()
+        self.hungup_channels = set()
+        self.manager_ami = None
+        self.ami_error = None
+        self.originate_response = None
+        self.passed = False
+        self.completed = False
+        self.timed_out = False
+        self.timeout_call = None
+        self.create_asterisk()
+
+    def ami_connect(self, ami):
+        self.manager_ami = ami
+        ami.registerEvent("Newstate", self.on_newstate)
+        ami.registerEvent("Hangup", self.on_hangup)
+        threading.Thread(target=self.run_scenario, daemon=True).start()
+
+    def on_newstate(self, ami, event):
+        if (event.get("channelstatedesc") == "Up"
+                and event.get("channel", "").startswith("echolink/")):
+            with self.event_condition:
+                self.active_channels.add(event["channel"])
+                self.up_channels.add(event["channel"])
+                self.event_condition.notify_all()
+
+    def on_hangup(self, ami, event):
+        channel = event.get("channel", "")
+        if channel.startswith("echolink/"):
+            with self.event_condition:
+                self.active_channels.discard(channel)
+                self.hungup_channels.add(channel)
+                self.event_condition.notify_all()
+
+    def originate(self, node, nowait=True):
+        with self.event_condition:
+            self.originate_response = None
+            self.ami_error = None
+
+        def action():
+            deferred = self.manager_ami.originate(
+                channel="echolink/el0/%s" % node,
+                context="echolink-test",
+                exten="1999",
+                priority=1,
+                timeout=10,
+                nowait=nowait,
+            )
+            deferred.addCallback(self.on_originate_response)
+            deferred.addErrback(self.on_originate_error)
+
+        reactor.callFromThread(action)
+
+    def on_originate_response(self, response):
+        with self.event_condition:
+            self.originate_response = response
+            self.event_condition.notify_all()
+        return response
+
+    def on_originate_error(self, reason):
+        with self.event_condition:
+            self.ami_error = reason
+            self.originate_response = reason
+            self.event_condition.notify_all()
+
+    def hangup_channel(self, channel):
+        def action():
+            deferred = self.manager_ami.hangup(channel)
+            deferred.addErrback(self.on_ami_hangup_error)
+
+        reactor.callFromThread(action)
+
+    def on_ami_hangup_error(self, reason):
+        with self.event_condition:
+            self.ami_error = reason
+            self.event_condition.notify_all()
+
+    def wait_for_originate_result(self, timeout=8):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while self.originate_response is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError("Timed out waiting for AMI originate response")
+                self.event_condition.wait(remaining)
+            return self.originate_response, self.ami_error
+
+    def wait_for_originate_response(self, timeout=8):
+        response, error = self.wait_for_originate_result(timeout)
+        if error:
+            raise AssertionError("AMI originate failed: %s" % error)
+        return response
+
+    def wait_for_new_channel(self, previous, timeout=8):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while True:
+                new_channels = self.active_channels - previous
+                if len(new_channels) == 1:
+                    return next(iter(new_channels))
+                if len(new_channels) > 1:
+                    raise AssertionError(
+                        "Expected one new EchoLink channel, got %d" % len(new_channels))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError("Timed out waiting for a new EchoLink channel")
+                self.event_condition.wait(remaining)
+
+    def wait_for_hangup(self, channel, timeout=8):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while channel not in self.hungup_channels:
+                if self.ami_error:
+                    raise AssertionError("AMI hangup failed: %s" % self.ami_error)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError("Timed out waiting for %s to hang up" % channel)
+                self.event_condition.wait(remaining)
+
+    def wait_for_active_channels(self, count, timeout=8):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while len(self.active_channels) < count:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(
+                        "Expected %d active EchoLink calls, got %d" %
+                        (count, len(self.active_channels)))
+                self.event_condition.wait(remaining)
+            if len(self.active_channels) != count:
+                raise AssertionError(
+                    "Expected exactly %d active EchoLink calls, got %d" %
+                    (count, len(self.active_channels)))
+
+    def establish_inbound(self, peer):
+        with self.event_condition:
+            previous = set(self.active_channels)
+        peer.send_connect_request()
+        channel = self.wait_for_new_channel(previous)
+        greeting = peer.receive_audio_text(WELCOME_TEXT)
+        if NODE_MESSAGE not in greeting:
+            raise AssertionError(
+                "Asterisk greeting did not contain configured text: %r" % greeting)
+        LOGGER.info("Inbound call from %s is up on %s", peer.callsign, channel)
+        return channel
+
+    def establish_outbound(self, peer, node):
+        with self.event_condition:
+            previous = set(self.active_channels)
+        self.originate(node)
+        self.wait_for_originate_response()
+        peer.receive_connect_request()
+        peer.reply_to_connect()
+        channel = self.wait_for_new_channel(previous)
+        greeting = peer.receive_audio_text(WELCOME_TEXT)
+        if NODE_MESSAGE not in greeting:
+            raise AssertionError(
+                "Asterisk greeting did not contain configured text: %r" % greeting)
+        LOGGER.info("Outbound call to %s is up on %s", peer.callsign, channel)
+        return channel
+
+    def check_text_relay(self, sender, receiver, outgoing, incoming):
+        sender.send_text(outgoing)
+        receiver.receive_audio_text(outgoing)
+        sender.assert_no_audio_text(outgoing)
+
+        receiver.send_text(incoming)
+        sender.receive_audio_text(incoming)
+        receiver.assert_no_audio_text(incoming)
+
+    def check_unknown_node(self, node):
+        with self.event_condition:
+            previous_up = set(self.up_channels)
+        self.originate(node, nowait=False)
+        response, error = self.wait_for_originate_result()
+        if error is None:
+            raise AssertionError(
+                "Unknown EchoLink node %s was accepted: %r" % (node, response))
+        time.sleep(0.5)
+        with self.event_condition:
+            new_up = self.up_channels - previous_up
+        if new_up:
+            raise AssertionError(
+                "Unknown EchoLink node %s brought up a channel: %s" %
+                (node, ", ".join(sorted(new_up))))
+
+    def run_scenario(self):
+        peers = []
+        try:
+            if not self.directory.directory_sent.wait(8):
+                raise AssertionError("Asterisk did not request the test EchoLink directory")
+            time.sleep(0.1)
+
+            peer1 = EchoLinkPeer("127.0.0.2", "PEER1", "Peer One")
+            peer2 = EchoLinkPeer("127.0.0.3", "PEER2", "Peer Two")
+            peers = [peer1, peer2]
+
+            LOGGER.info("Checking inbound calls")
+            inbound1 = self.establish_inbound(peer1)
+            inbound2 = self.establish_inbound(peer2)
+            self.check_text_relay(
+                peer1, peer2,
+                b"inbound message from peer one",
+                b"inbound message from peer two")
+
+            peer1.send_bye()
+            self.wait_for_hangup(inbound1)
+            self.wait_for_active_channels(1)
+
+            self.hangup_channel(inbound2)
+            peer2.receive_bye()
+            self.wait_for_hangup(inbound2)
+            self.wait_for_active_channels(0)
+
+            for peer in peers:
+                peer.drain()
+
+            LOGGER.info("Checking outbound calls")
+            outbound1 = self.establish_outbound(peer1, "123001")
+            outbound2 = self.establish_outbound(peer2, "123002")
+            self.check_text_relay(
+                peer1, peer2,
+                b"outbound message from peer one",
+                b"outbound message from peer two")
+
+            self.hangup_channel(outbound1)
+            peer1.receive_bye()
+            self.wait_for_hangup(outbound1)
+            self.wait_for_active_channels(1)
+
+            peer2.send_bye()
+            self.wait_for_hangup(outbound2)
+            self.wait_for_active_channels(0)
+
+            LOGGER.info("Checking that an unknown outbound node is rejected")
+            self.check_unknown_node("123099")
+
+            self.completed = True
+            LOGGER.info("Inbound and outbound call checks passed")
+        except Exception:
+            LOGGER.exception("EchoLink inbound and outbound test failed")
+        finally:
+            for peer in peers:
+                peer.close()
+            reactor.callFromThread(self.finish)
+
+    def report_timeout(self):
+        LOGGER.error("EchoLink test timed out")
+        self.timed_out = True
+        self.passed = False
+        self.stop_reactor()
+
+    def finish(self):
+        if self.timeout_call and self.timeout_call.active():
+            self.timeout_call.cancel()
+        if not self.timed_out:
+            self.passed = self.completed
+        self.stop_reactor()
+
+    def run(self):
+        super().run()
+        self.timeout_call = reactor.callLater(60, self.report_timeout)
+        self.create_ami_factory()
+
+
+def main():
+    directory = DirectoryServer()
+    directory.start()
+    try:
+        test = EchoLinkInboundOutboundTest(directory)
+        reactor.run()
+    finally:
+        directory.stop()
+
+    return 0 if test.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
