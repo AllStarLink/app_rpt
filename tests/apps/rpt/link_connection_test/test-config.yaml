@@ -1,0 +1,157 @@
+testinfo:
+    summary: 'Test link connection and link variables'
+    description: |
+        'Check RPT_LINKS and RPT_NUMLINKS with rpt show variables before
+        connecting and after disconnecting. Verify the connected values on both
+        nodes. AMI events from app_rpt drive each step, so the test does not
+        wait for fixed dialplan timers.'
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'test_case.TestCaseModule'
+    modules:
+        -
+            config-section: timer-originator
+            typename: 'pluggable_modules.Originator'
+        -
+            config-section: ami-nodes-ready
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-connected
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-monitor
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-stop-123
+            typename: 'pluggable_modules.EventActionModule'
+        -
+            config-section: ami-stop-backup-123
+            typename: 'pluggable_modules.EventActionModule'
+
+test-object-config:
+    connect-ami: True
+    # Safety limit only. It is not a step timer.
+    # The test stops as soon as the disconnect events arrive.
+    reactor-timeout: 30
+    stop-after-scenarios: False
+
+timer-originator:
+    channel: 'Local/s@wait'
+    context: 'timer'
+    exten: 'ilink'
+    priority: '1'
+    trigger: 'ami_connect'
+
+ami-nodes-ready:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'UserEvent'
+                    UserEvent: 'StageTrigger'
+                    Stage: 'nodesready'
+            count: 1
+        callback:
+            module: 'test_module'
+            method: 'check_before_connection'
+
+ami-connected:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'RPT_ALINKS'
+                    Node: '456'
+                    EventValue: '1,123TU'
+            # '>1' means "at least one event": the framework sets the
+            # minimum count to 1. With trigger-on-count the callback and
+            # the AMI action run when the count reaches the minimum, so
+            # they run on the first event only. '>0' would set the
+            # minimum to 0, which the count never reaches again, so the
+            # callback would never run. Repeat events are ignored by the
+            # Python guard in each callback.
+            count: '>1'
+            trigger-on-count: True
+        callback:
+            module: 'test_module'
+            method: 'check_connected_transcieve_variables'
+        ami-actions:
+            action:
+                Action: 'Command'
+                Command: 'rpt cmd 456 ilink 12 123'
+
+ami-monitor:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'RPT_ALINKS'
+                    Node: '456'
+                    EventValue: '1,123RU'
+            # Same as ami-connected: fire on the first event only.
+            count: '>1'
+            trigger-on-count: True
+        callback:
+            module: 'test_module'
+            method: 'check_connected_receive_variables'
+        ami-actions:
+            action:
+                Action: 'Command'
+                Command: 'rpt cmd 456 ilink 11 123'
+
+# The stop trigger matches the unlinked value. Do not use stop_test here:
+# it stops the test when the count pattern matches, before the callback
+# runs. The callback stops the test only after the real disconnect check.
+# Node 123 is the inbound side. It reports RPT_ALINKS=0 after the
+# 10-second DISC_TIME grace period. Master now sets "0" when no links
+# are connected (apps/app_rpt/rpt_link.c), so the value is not empty.
+ami-stop-123:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'RPT_ALINKS'
+                    Node: '123'
+                    EventValue: '0'
+            count: '>1'
+        callback:
+            module: 'test_module'
+            method: 'check_after_disconnect'
+
+ami-stop-backup-123:
+    -
+        ami-events:
+            conditions:
+                match:
+                    Event: 'RPT_NUMLINKS'
+                    Node: '123'
+                    EventValue: '0'
+            # Backup only. It must not fail the count check when the
+            # linked event above already drove the disconnect: '>0'
+            # accepts one or more "0" events and also accepts zero.
+            count: '>0'
+        callback:
+            module: 'test_module'
+            method: 'check_after_disconnect'
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_userevent'
+        - asterisk: 'app_originate'
+        - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'func_channel'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
