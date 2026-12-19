@@ -1005,7 +1005,6 @@ static int TLB_hangup(struct ast_channel *ast)
 		instp->TLB_node_test.port = p->port;
 		find_delete(&instp->TLB_node_test, NULL);
 		p->owner = NULL;
-		ast_softhangup(ast, AST_SOFTHANGUP_DEV);
 		p->hangup = 0;
 		ast_mutex_unlock(&instp->lock);
 
@@ -1649,6 +1648,7 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 			ast_log(LOG_WARNING, "Asked to transmit frame type %s, while native formats is %s (read/write = (%s/%s))\n",
 				ast_format_get_name(frame->subclass.format), ast_format_cap_get_names(ast_channel_nativeformats(ast), &cap_buf),
 				ast_format_get_name(ast_channel_readformat(ast)), ast_format_get_name(ast_channel_writeformat(ast)));
+			ast_mutex_unlock(&p->lock);
 			return -1;
 		}
 		if (p->txkey || p->txindex) {
