@@ -2092,6 +2092,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 	ast_copy_string(TLB_node_key->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
 	TLB_node_key->port = instp->TLB_node_test.port;
 	ast_copy_string(TLB_node_key->name, name, TLB_NAME_SIZE);
+	TLB_node_key->p = NULL;
 	/* find the node that matches the ipaddr and call */
 	if (!(cfg = ast_config_load(config, zeroflag))) {
 		ast_log(LOG_ERROR, "Unable to load config %s\n", config);
@@ -2147,56 +2148,69 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 			return -1;
 		}
 	}
-	if (tsearch(TLB_node_key, &instp->TLB_node_list, compare_ip)) {
-		ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
-		if (instp->confmode) {
-			TLB_node_key->p = instp->confp;
-		} else {
-			if (p == NULL) { /* if a new inbound call */
-				/* Allocate the Asterisk channel outside instp->lock: ast_channel_alloc()
-				 * may publish channel creation events that re-enter the channel
-				 * driver, and holding instp->lock here can deadlock with a
-				 * concurrent TLB_call() that holds instp->lock and waits for
-				 * the channel allocation to finish. */
-				ast_mutex_unlock(&instp->lock);
-				p = TLB_alloc((void *) instp->name);
-				if (!p) {
-					ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
-					ast_mutex_lock(&instp->lock);
-					tdelete(TLB_node_key, &TLB_node_list, compare_ip);
-					ast_free(TLB_node_key);
-					return -1;
-				}
-				ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
-				p->port = TLB_node_key->port;
-				chan = TLB_new(p, AST_STATE_RINGING, TLB_node_key->nodenum, NULL, NULL, 0);
-				if (!chan) {
-					TLB_destroy(p);
-					ast_mutex_lock(&instp->lock);
-					tdelete(TLB_node_key, &TLB_node_list, compare_ip);
-					ast_free(TLB_node_key);
-					return -1;
-				}
-				ast_mutex_lock(&instp->lock);
-				TLB_node_key->p = p;
-				ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
-				p->port = TLB_node_key->port;
-				if (pbx_start_chan) {
-					*pbx_start_chan = ast_channel_ref(chan);
-				} else if (answer_chan) {
-					*answer_chan = ast_channel_ref(chan);
-				}
-			} else {
-				TLB_node_key->p = p;
-				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
-				TLB_node_key->p->port = instp->TLB_node_test.port;
-			}
+	int inbound_call = (!instp->confmode && p == NULL);
+	/* Publish the node only after it is complete. For an inbound call the
+	 * Asterisk channel is allocated outside instp->lock to avoid the
+	 * TLB_call()/ast_channel_alloc() deadlock, but the node must not be
+	 * visible in the tree while its p field is still unset: a reconnecting
+	 * peer racing with a previous channel's TLB_hangup() could otherwise
+	 * find the incomplete node by IP and dereference an uninitialized p. */
+	if (inbound_call) {
+		ast_mutex_unlock(&instp->lock);
+		p = TLB_alloc((void *) instp->name);
+		if (!p) {
+			ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
+			ast_mutex_lock(&instp->lock);
+			ast_free(TLB_node_key);
+			return -1;
 		}
+		ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
+		p->port = TLB_node_key->port;
+		chan = TLB_new(p, AST_STATE_RINGING, TLB_node_key->nodenum, NULL, NULL, 0);
+		if (!chan) {
+			TLB_destroy(p);
+			p = NULL;
+			ast_mutex_lock(&instp->lock);
+			ast_free(TLB_node_key);
+			return -1;
+		}
+		ast_mutex_lock(&instp->lock);
+		TLB_node_key->p = p;
+	} else if (instp->confmode) {
+		TLB_node_key->p = instp->confp;
 	} else {
-		ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
-			TLB_node_key->port & 0xffff);
-		ast_free(TLB_node_key);
-		return -1;
+		TLB_node_key->p = p;
+		ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
+		TLB_node_key->p->port = instp->TLB_node_test.port;
+	}
+
+	{
+		struct TLB_node **found_node = tsearch(TLB_node_key, &TLB_node_list, compare_ip);
+		if (!found_node || *found_node != TLB_node_key) {
+			ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
+				TLB_node_key->port & 0xffff);
+			if (inbound_call) {
+				/* Prevent TLB_hangup() from deleting the node that won
+				 * the race (or any node) by IP while tearing down our
+				 * duplicate channel. */
+				p->ip[0] = '\0';
+				ast_hangup(chan);
+				p = NULL;
+			}
+			ast_free(TLB_node_key);
+			return -1;
+		}
+	}
+	ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
+
+	if (inbound_call) {
+		ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
+		p->port = TLB_node_key->port;
+		if (pbx_start_chan) {
+			*pbx_start_chan = ast_channel_ref(chan);
+		} else if (answer_chan) {
+			*answer_chan = ast_channel_ref(chan);
+		}
 	}
 	if (mycodec[0]) {
 		p->txcodec = i;
