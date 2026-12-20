@@ -2153,28 +2153,40 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 			TLB_node_key->p = instp->confp;
 		} else {
 			if (p == NULL) { /* if a new inbound call */
+				/* Allocate the Asterisk channel outside instp->lock: ast_channel_alloc()
+				 * may publish channel creation events that re-enter the channel
+				 * driver, and holding instp->lock here can deadlock with a
+				 * concurrent TLB_call() that holds instp->lock and waits for
+				 * the channel allocation to finish. */
+				ast_mutex_unlock(&instp->lock);
 				p = TLB_alloc((void *) instp->name);
 				if (!p) {
 					ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
-					tdelete(TLB_node_key, &instp->TLB_node_list, compare_ip);
+					ast_mutex_lock(&instp->lock);
+					tdelete(TLB_node_key, &TLB_node_list, compare_ip);
 					ast_free(TLB_node_key);
 					return -1;
 				}
-				TLB_node_key->p = p;
-				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
-				TLB_node_key->p->port = instp->TLB_node_test.port;
-				chan = TLB_new(TLB_node_key->p, AST_STATE_RINGING, TLB_node_key->nodenum, NULL, NULL, 0);
+				ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
+				p->port = TLB_node_key->port;
+				chan = TLB_new(p, AST_STATE_RINGING, TLB_node_key->nodenum, NULL, NULL, 0);
 				if (!chan) {
-					TLB_destroy(TLB_node_key->p);
-					tdelete(TLB_node_key, &instp->TLB_node_list, compare_ip);
+					TLB_destroy(p);
+					ast_mutex_lock(&instp->lock);
+					tdelete(TLB_node_key, &TLB_node_list, compare_ip);
 					ast_free(TLB_node_key);
 					return -1;
 				}
+				ast_mutex_lock(&instp->lock);
+				TLB_node_key->p = p;
+				ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
+				p->port = TLB_node_key->port;
 				if (pbx_start_chan) {
 					*pbx_start_chan = ast_channel_ref(chan);
 				} else if (answer_chan) {
 					*answer_chan = ast_channel_ref(chan);
 				}
+				ast_channel_unref(chan);
 			} else {
 				TLB_node_key->p = p;
 				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
