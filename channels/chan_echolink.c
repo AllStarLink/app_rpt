@@ -2261,6 +2261,11 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 	struct heartbeat_walk_closure *cl = closure;
 
 	if ((which == leaf) || (which == postorder)) {
+		struct pending_heartbeat item = {
+			.sock = instp->ctrl_sock,
+			.instp = instp,
+		};
+
 		if (node->heartbeat_countdown >= 0) {
 			node->heartbeat_countdown--;
 		}
