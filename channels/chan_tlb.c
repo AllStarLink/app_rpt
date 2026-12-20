@@ -999,19 +999,30 @@ static int TLB_hangup(struct ast_channel *ast)
 		ast_debug(1, "Sent bye to IP address %s\n", p->ip);
 
 		ast_mutex_lock(&instp->lock);
-		ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
-		instp->TLB_node_test.port = p->port;
-		find_delete(instp, &instp->TLB_node_test, NULL);
+		if (!ast_strlen_zero(p->ip)) {
+			ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
+			instp->TLB_node_test.port = p->port;
+			/* Only delete the tree entry if it belongs to this channel,
+			 * so a rejected duplicate cannot tear down an existing call. */
+			{
+				struct TLB_node **found = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
+				if (found && *found && (*found)->p == p) {
+					find_delete(instp, &instp->TLB_node_test, NULL);
+				}
+			}
+		}
 		p->owner = NULL;
 		p->hangup = 0;
 		ast_mutex_unlock(&instp->lock);
 
-		n = rtcp_make_bye(bye, sizeof(bye), "disconnected");
-		sin.sin_family = AF_INET;
-		sin.sin_addr.s_addr = inet_addr(p->ip);
-		sin.sin_port = htons(p->port + 1);
-		for (i = 0; i < 20; i++) {
-			sendto(instp->ctrl_sock, bye, n, 0, (struct sockaddr *) &sin, sizeof(sin));
+		if (!ast_strlen_zero(p->ip)) {
+			n = rtcp_make_bye(bye, sizeof(bye), "disconnected");
+			sin.sin_family = AF_INET;
+			sin.sin_addr.s_addr = inet_addr(p->ip);
+			sin.sin_port = htons(p->port + 1);
+			for (i = 0; i < 20; i++) {
+				sendto(instp->ctrl_sock, bye, n, 0, (struct sockaddr *) &sin, sizeof(sin));
+			}
 		}
 	}
 	ast_debug(1, "Hanging up (%s)\n", ast_channel_name(ast));
@@ -2180,8 +2191,10 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 		TLB_node_key->p = instp->confp;
 	} else {
 		TLB_node_key->p = p;
-		ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
-		TLB_node_key->p->port = instp->TLB_node_test.port;
+		/* Defer publishing the peer address into p until insertion
+		 * succeeds, so a rejected duplicate does not leave this channel
+		 * claiming the peer's IP (which would make TLB_hangup() delete
+		 * the existing node). */
 	}
 
 	{
@@ -2196,6 +2209,10 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 				p->ip[0] = '\0';
 				ast_hangup(chan);
 				p = NULL;
+			} else if (!instp->confmode && p) {
+				/* Rejected duplicate outbound attempt: make sure this
+				 * channel does not claim the peer's IP. */
+				p->ip[0] = '\0';
 			}
 			ast_free(TLB_node_key);
 			return -1;
@@ -2203,13 +2220,22 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 	}
 	ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
 
-	if (inbound_call) {
+	if (!instp->confmode && p) {
 		ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
 		p->port = TLB_node_key->port;
+	}
+	if (inbound_call) {
 		if (pbx_start_chan) {
 			*pbx_start_chan = ast_channel_ref(chan);
 		} else if (answer_chan) {
 			*answer_chan = ast_channel_ref(chan);
+		}
+		/* Release the reference returned by TLB_new(); the pending-action
+		 * reference above (and the separate PBX reference taken in
+		 * tlb_flush_pending_channels()) now own the channel. Only do this
+		 * when a pending reference was actually stored. */
+		if (pbx_start_chan || answer_chan) {
+			ast_channel_unref(chan);
 		}
 	}
 	if (mycodec[0]) {
