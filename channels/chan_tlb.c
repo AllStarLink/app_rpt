@@ -2078,7 +2078,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 	struct ast_flags zeroflag = { 0 };
 	struct ast_variable *v;
 	char *sval, *strs[10], mycodec[20];
-	int i = 0, n;
+	int i = 0, n, inbound_call;
 
 	mycodec[0] = 0;
 	if (codec) {
@@ -2148,7 +2148,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 			return -1;
 		}
 	}
-	int inbound_call = (!instp->confmode && p == NULL);
+	inbound_call = (!instp->confmode && p == NULL);
 	/* Publish the node only after it is complete. For an inbound call the
 	 * Asterisk channel is allocated outside instp->lock to avoid the
 	 * TLB_call()/ast_channel_alloc() deadlock, but the node must not be
