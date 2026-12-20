@@ -45,6 +45,7 @@ jobs:
           cd /usr/src/testsuite
           ./runInVenv.sh ./runtests.py -t tests/apps/rpt
           ./runInVenv.sh ./runtests.py -t tests/channels/chan_simpleusb
+          ./runInVenv.sh ./runtests.py -t tests/channels/chan_echolink
           ./runInVenv.sh ./runtests.py -t tests/channels/chan_tlb
 
       - name: Collect testsuite logs
