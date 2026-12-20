@@ -2230,15 +2230,19 @@ static void tlb_flush_pending_channels(struct ast_channel **answer_chan, struct 
 			.src = __PRETTY_FUNCTION__,
 		};
 		struct TLB_pvt *p = ast_channel_tech_pvt(*pbx_start_chan);
+		/* Keep a separate reference for the PBX, as el_new() does, so that
+		 * releasing the pending-action reference below does not take away
+		 * the reference the PBX thread still needs. */
+		struct ast_channel *chan = ast_channel_ref(*pbx_start_chan);
 
-		if (ast_pbx_start(*pbx_start_chan)) {
-			ast_log(LOG_WARNING, "Unable to start PBX on %s\n", ast_channel_name(*pbx_start_chan));
+		if (ast_pbx_start(chan)) {
+			ast_log(LOG_WARNING, "Unable to start PBX on %s\n", ast_channel_name(chan));
 			if (p) {
 				ast_mutex_lock(&p->lock);
 				p->owner = NULL;
 				ast_mutex_unlock(&p->lock);
 			}
-			ast_hangup(*pbx_start_chan);
+			ast_hangup(chan);
 		} else {
 			ast_queue_frame(*pbx_start_chan, &f);
 		}
