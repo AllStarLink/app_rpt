@@ -301,6 +301,7 @@ struct TLB_instance {
 	struct rtpVoice_t audio_all_but_one;
 	struct rtpVoice_t audio_all;
 	struct TLB_node TLB_node_test;
+	void *TLB_node_list; /* binary search tree in memory, root node */
 	pthread_t TLB_reader_thread;
 	int pref_rxcodec;
 	int pref_txcodec;
@@ -373,9 +374,6 @@ struct TLB_pvt {
 struct TLB_instance *instances[TLB_MAX_INSTANCES];
 int ninstances = 0;
 
-/* binary search tree in memory, root node */
-static void *TLB_node_list = NULL;
-
 static char *config = "tlb.conf";
 
 static struct ast_channel *TLB_request(const char *type, struct ast_format_cap *cap, const struct ast_assigned_ids *assignedids,
@@ -392,7 +390,7 @@ static int TLB_queryoption(struct ast_channel *chan, int option, void *data, int
 
 static void send_audio_all_but_one(const void *nodep, const VISIT which, const int depth);
 static void send_audio_all(const void *nodep, const VISIT which, const int depth);
-static int find_delete(struct TLB_node *key, struct ast_channel **hangup_chan);
+static int find_delete(struct TLB_instance *instp, struct TLB_node *key, struct ast_channel **hangup_chan);
 static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec,
 	struct ast_channel **answer_chan, struct ast_channel **pbx_start_chan);
 static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxcodec);
@@ -1003,7 +1001,7 @@ static int TLB_hangup(struct ast_channel *ast)
 		ast_mutex_lock(&instp->lock);
 		ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
 		instp->TLB_node_test.port = p->port;
-		find_delete(&instp->TLB_node_test, NULL);
+		find_delete(instp, &instp->TLB_node_test, NULL);
 		p->owner = NULL;
 		p->hangup = 0;
 		ast_mutex_unlock(&instp->lock);
@@ -1088,7 +1086,7 @@ static int tlb_send_dtmf(struct ast_channel *ast, char digit)
 	ast_mutex_lock(&p->instp->lock);
 	ast_copy_string(p->instp->TLB_node_test.ip, p->ip, sizeof(p->instp->TLB_node_test.ip));
 	p->instp->TLB_node_test.port = p->port;
-	found_key = (struct TLB_node **) tfind(&p->instp->TLB_node_test, &TLB_node_list, compare_ip);
+	found_key = (struct TLB_node **) tfind(&p->instp->TLB_node_test, &p->instp->TLB_node_list, compare_ip);
 	if (found_key) {
 		pkt.seqnum = htons((*(struct TLB_node **) found_key)->seqnum++);
 	}
@@ -1423,23 +1421,24 @@ static void free_node(void *nodep)
 
 /*!
  * \brief Find and delete a node from our internal node list.
- * \note Must be called locked.
+ * \note Must be called with instp->lock held.
+ * \param instp			Pointer to TLB instance.
  * \param key			Pointer to TLB node struct to delete.
  * \retval 0			If node not found.
  * \retval 1			If node found.
  */
-static int find_delete(struct TLB_node *key, struct ast_channel **hangup_chan)
+static int find_delete(struct TLB_instance *instp, struct TLB_node *key, struct ast_channel **hangup_chan)
 {
 	int found = 0;
 	struct TLB_node **found_key = NULL;
 
-	found_key = (struct TLB_node **) tfind(key, &TLB_node_list, compare_ip);
+	found_key = (struct TLB_node **) tfind(key, &instp->TLB_node_list, compare_ip);
 	if (found_key) {
 		struct TLB_pvt *p = (*found_key)->p;
 
 		ast_debug(1, "...removing %s(%s)\n", (*found_key)->call, (*found_key)->ip);
 		found = 1;
-		tdelete(key, &TLB_node_list, compare_ip);
+		tdelete(key, &instp->TLB_node_list, compare_ip);
 		if (p) {
 			struct ast_channel *owner = p->owner;
 			p->hangup = 1;
@@ -1630,7 +1629,7 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 
 			ast_free(qptlb);
 			ast_mutex_lock(&instp->lock);
-			twalk(TLB_node_list, send_audio_all_but_one);
+			twalk(instp->TLB_node_list, send_audio_all_but_one);
 			ast_mutex_unlock(&instp->lock);
 
 			if (instp->fdr >= 0) {
@@ -1658,11 +1657,11 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 		if (p->txindex >= tlb_codecs[p->txcodec].blocking_factor) {
 			ast_mutex_lock(&instp->lock);
 			if (instp->confmode) {
-				twalk(TLB_node_list, send_audio_all);
+				twalk(instp->TLB_node_list, send_audio_all);
 			} else {
 				ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
 				instp->TLB_node_test.port = p->port;
-				twalk(TLB_node_list, send_audio_only_one);
+				twalk(instp->TLB_node_list, send_audio_only_one);
 			}
 			ast_mutex_unlock(&instp->lock);
 			p->txindex = 0;
@@ -1679,9 +1678,9 @@ static int TLB_xwrite(struct ast_channel *ast, struct ast_frame *frame)
 	ast_mutex_lock(&instp->lock);
 	instp->TLB_node_test.ip[0] = '\0';
 	instp->TLB_node_test.port = 0;
-	twalk(TLB_node_list, send_heartbeat);
+	twalk(instp->TLB_node_list, send_heartbeat);
 	if (instp->TLB_node_test.ip[0] != '\0') {
-		if (find_delete(&instp->TLB_node_test, &hangup_chan)) {
+		if (find_delete(instp, &instp->TLB_node_test, &hangup_chan)) {
 			bye_length = rtcp_make_bye(bye, sizeof(bye), "rtcp timeout");
 			sin.sin_family = AF_INET;
 			sin.sin_addr.s_addr = inet_addr(instp->TLB_node_test.ip);
@@ -2148,7 +2147,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 			return -1;
 		}
 	}
-	if (tsearch(TLB_node_key, &TLB_node_list, compare_ip)) {
+	if (tsearch(TLB_node_key, &instp->TLB_node_list, compare_ip)) {
 		ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
 		if (instp->confmode) {
 			TLB_node_key->p = instp->confp;
@@ -2157,7 +2156,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 				p = TLB_alloc((void *) instp->name);
 				if (!p) {
 					ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
-					tdelete(TLB_node_key, &TLB_node_list, compare_ip);
+					tdelete(TLB_node_key, &instp->TLB_node_list, compare_ip);
 					ast_free(TLB_node_key);
 					return -1;
 				}
@@ -2167,7 +2166,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 				chan = TLB_new(TLB_node_key->p, AST_STATE_RINGING, TLB_node_key->nodenum, NULL, NULL, 0);
 				if (!chan) {
 					TLB_destroy(TLB_node_key->p);
-					tdelete(TLB_node_key, &TLB_node_list, compare_ip);
+					tdelete(TLB_node_key, &instp->TLB_node_list, compare_ip);
 					ast_free(TLB_node_key);
 					return -1;
 				}
@@ -2339,7 +2338,7 @@ static void *TLB_reader(void *data)
 						copy_sdes_item(items.item[0].r_text, call, 127);
 					}
 					if (call[0] != '\0') {
-						found_key = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
+						found_key = (struct TLB_node **) tfind(&instp->TLB_node_test, &instp->TLB_node_list, compare_ip);
 						if (found_key) {
 							struct TLB_pvt *p = (*found_key)->p;
 
@@ -2396,7 +2395,7 @@ static void *TLB_reader(void *data)
 					}
 				} else {
 					if (is_rtcp_bye((unsigned char *) buf, recvlen)) {
-						if (find_delete(&instp->TLB_node_test, &hangup_chan)) {
+						if (find_delete(instp, &instp->TLB_node_test, &hangup_chan)) {
 							ast_verb(4, "tlb: Disconnect from IP %s\n", instp->TLB_node_test.ip);
 						}
 					}
@@ -2412,7 +2411,7 @@ static void *TLB_reader(void *data)
 				ast_copy_string(instp->TLB_node_test.ip, ast_inet_ntoa(sin.sin_addr), TLB_IP_SIZE);
 				instp->TLB_node_test.port = ntohs(sin.sin_port);
 
-				found_key = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
+				found_key = (struct TLB_node **) tfind(&instp->TLB_node_test, &instp->TLB_node_list, compare_ip);
 				if (found_key) {
 					struct TLB_pvt *p = (*found_key)->p;
 					(*found_key)->countdown = instp->rtcptimeout;
@@ -2735,9 +2734,9 @@ static void tlb_free_instances(void)
 {
 	int n;
 
-	tdestroy(TLB_node_list, free_node);
-	TLB_node_list = NULL;
 	for (n = 0; n < ninstances; n++) {
+		tdestroy(instances[n]->TLB_node_list, free_node);
+		instances[n]->TLB_node_list = NULL;
 		ast_mutex_destroy(&instances[n]->lock);
 		ast_free(instances[n]->denylist_buf);
 		ast_free(instances[n]->permitlist_buf);
