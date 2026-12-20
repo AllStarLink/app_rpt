@@ -2186,7 +2186,6 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 				} else if (answer_chan) {
 					*answer_chan = ast_channel_ref(chan);
 				}
-				ast_channel_unref(chan);
 			} else {
 				TLB_node_key->p = p;
 				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
