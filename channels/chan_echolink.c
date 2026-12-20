@@ -4443,6 +4443,7 @@ static void *el_reader(void *data)
 						struct el_pvt *p = node->pvt;
 						struct ast_channel *chan = NULL;
 						int clear_node_values = 0;
+						char node_call[EL_CALL_SIZE];
 
 						ao2_ref(p, +1);
 						ao2_ref(node, +1);					 /* Get a ref for the found node */
@@ -4467,8 +4468,6 @@ static void *el_reader(void *data)
 						} else {
 							ast_mutex_unlock(&p->lock);
 						}
-
-						char node_call[EL_CALL_SIZE];
 
 						ast_mutex_lock(&el_nodelist_lock);
 						node->heartbeat_countdown = instp->rtcptimeout;
