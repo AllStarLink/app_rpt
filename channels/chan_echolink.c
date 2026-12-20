@@ -521,10 +521,62 @@ struct unkey_walk_closure {
 	struct pending_vector *pend;
 };
 
+struct pending_info {
+	int sock;
+	struct sockaddr_in sin;
+	struct el_instance *instp;
+	struct el_pvt *pvt; /* AO2 reference owned while queued */
+};
+
+struct pending_heartbeat {
+	int sock;
+	struct sockaddr_in sin;
+	struct el_instance *instp;
+};
+
+struct pending_text {
+	int sock;
+	struct sockaddr_in sin;
+	char packet[1024];
+	int len;
+};
+
+struct el_node_info {
+	unsigned int nodenum;
+	char call[EL_CALL_SIZE];
+	char ip[EL_IP_SIZE];
+	char name[EL_NAME_SIZE];
+};
+
+struct el_node_stat {
+	unsigned int nodenum;
+	uint32_t rx_ctrl_packets;
+	uint32_t tx_ctrl_packets;
+	uint32_t rx_audio_packets;
+	uint32_t tx_audio_packets;
+	float jitter;
+};
+
 AST_MUTEX_DEFINE_STATIC(el_db_lock);
 AST_MUTEX_DEFINE_STATIC(el_nodelist_lock);
 
 AST_VECTOR(pending_vector, struct pending_ctrl);
+AST_VECTOR(pending_info_vector, struct pending_info);
+AST_VECTOR(pending_heartbeat_vector, struct pending_heartbeat);
+AST_VECTOR(pending_text_vector, struct pending_text);
+AST_VECTOR(eldb_vector, struct eldb);
+AST_VECTOR(el_node_info_vector, struct el_node_info);
+AST_VECTOR(el_node_stat_vector, struct el_node_stat);
+
+struct heartbeat_walk_closure {
+	struct el_node *node_lookup;
+	struct pending_heartbeat_vector *pend;
+};
+
+struct text_walk_closure {
+	struct el_node *node_lookup;
+	struct pending_text_vector *pend;
+};
 
 struct el_instance *instances[EL_MAX_INSTANCES];
 int ninstances = 0;
@@ -556,7 +608,7 @@ static int el_digit_end(struct ast_channel *chan, char digit, unsigned int durat
 static int el_text(struct ast_channel *chan, const char *text);
 static int el_queryoption(struct ast_channel *chan, int option, void *data, int *datalen);
 
-static void send_info(const void *nodep, const VISIT which, const int depth);
+static void send_info_all(void);
 static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_instance *instp, struct el_node *node_lookup);
 static int find_delete(const struct el_node *key, struct el_instance *instp);
 static int do_new_call(struct el_instance *instp, struct el_pvt *p, const char *call, const char *name, struct el_node *node_lookup);
@@ -655,54 +707,72 @@ static int finddelim(char *str, char *strp[], size_t limit)
 }
 
 /*!
- * \brief Print the echolink internal user database list to the cli.
+ * \brief Collect an echolink internal user database entry for CLI output.
  * \param nodep		Pointer to eldb struct.
  * \param which		Enum for VISIT used by twalk.
- * \param closure	Pointer to int 'fd' for the ast_cli
+ * \param closure	Pointer to eldb_vector to populate.
  */
-static void print_nodes(const void *nodep, const VISIT which, void *closure)
+static void collect_nodes(const void *nodep, const VISIT which, void *closure)
 {
 	const struct eldb *node = *(const struct eldb **) nodep;
-	int *fd;
+	struct eldb_vector *entries = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		fd = closure;
-		ast_cli(*fd, "%s|%s|%s\n", node->nodenum, node->callsign, node->ipaddr);
+		if (AST_VECTOR_APPEND(entries, *node)) {
+			ast_log(LOG_ERROR, "Unable to append database node entry.\n");
+		}
 	}
 }
 
 /*!
- * \brief Print the echolink internal connected node list to the cli.
+ * \brief Collect a connected echolink node entry for CLI output.
  * \param nodep		Pointer to el_node struct.
  * \param which		Enum for VISIT used by twalk.
- * \param closure	Pointer to int 'fd' for the ast_cli
+ * \param closure	Pointer to el_node_info_vector to populate.
  */
-static void print_connected_nodes(const void *nodep, const VISIT which, void *closure)
+static void collect_connected_nodes(const void *nodep, const VISIT which, void *closure)
 {
 	const struct el_node *node = *(const struct el_node **) nodep;
-	int *fd;
+	struct el_node_info_vector *entries = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		fd = closure;
-		ast_cli(*fd, "%7i  %-10s %-15s   %-32s\n", node->nodenum, node->call, node->ip, node->name);
+		struct el_node_info entry = {
+			.nodenum = node->nodenum,
+		};
+
+		ast_copy_string(entry.call, node->call, sizeof(entry.call));
+		ast_copy_string(entry.ip, node->ip, sizeof(entry.ip));
+		ast_copy_string(entry.name, node->name, sizeof(entry.name));
+		if (AST_VECTOR_APPEND(entries, entry)) {
+			ast_log(LOG_ERROR, "Unable to append connected node entry.\n");
+		}
 	}
 }
 
 /*!
- * \brief Print the echolink internal connected node list stats to the cli.
+ * \brief Collect a connected echolink node stats entry for CLI output.
  * \param nodep		Pointer to el_node struct.
  * \param which		Enum for VISIT used by twalk.
- * \param closure	Pointer to int 'fd' for the ast_cli
+ * \param closure	Pointer to el_node_stat_vector to populate.
  */
-static void print_node_stats(const void *nodep, const VISIT which, void *closure)
+static void collect_node_stats(const void *nodep, const VISIT which, void *closure)
 {
 	const struct el_node *node = *(const struct el_node **) nodep;
-	int *fd;
+	struct el_node_stat_vector *entries = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		fd = closure;
-		ast_cli(*fd, "%7i  %10i %10i %10i %10i %7.2f\n", node->nodenum, node->rx_ctrl_packets, node->tx_ctrl_packets,
-			node->rx_audio_packets, node->tx_audio_packets, node->jitter);
+		struct el_node_stat entry = {
+			.nodenum = node->nodenum,
+			.rx_ctrl_packets = node->rx_ctrl_packets,
+			.tx_ctrl_packets = node->tx_ctrl_packets,
+			.rx_audio_packets = node->rx_audio_packets,
+			.tx_audio_packets = node->tx_audio_packets,
+			.jitter = node->jitter,
+		};
+
+		if (AST_VECTOR_APPEND(entries, entry)) {
+			ast_log(LOG_ERROR, "Unable to append node stats entry.\n");
+		}
 	}
 }
 
@@ -1439,9 +1509,7 @@ static void el_destroy(void *obj)
 	}
 	p->linkstr = NULL;
 
-	ast_mutex_lock(&el_nodelist_lock);
-	twalk(el_node_list, send_info);
-	ast_mutex_unlock(&el_nodelist_lock);
+	send_info_all();
 
 	if (p->u) {
 		ast_module_user_remove(p->u);
@@ -1725,9 +1793,7 @@ static int el_text(struct ast_channel *chan, const char *text)
 			ast_mutex_unlock(&p->lock);
 			if (old_linkstr) {
 				ast_free(old_linkstr);
-				ast_mutex_lock(&el_nodelist_lock);
-				twalk(el_node_list, send_info);
-				ast_mutex_unlock(&el_nodelist_lock);
+				send_info_all();
 			}
 			return 0;
 		}
@@ -1805,9 +1871,7 @@ static int el_text(struct ast_channel *chan, const char *text)
 		ast_mutex_unlock(&p->lock);
 		ast_free(old_linkstr);
 
-		ast_mutex_lock(&el_nodelist_lock);
-		twalk(el_node_list, send_info);
-		ast_mutex_unlock(&el_nodelist_lock);
+		send_info_all();
 		return 0;
 	}
 
@@ -1854,45 +1918,6 @@ static int el_text(struct ast_channel *chan, const char *text)
 static int compare_ip(const void *pa, const void *pb)
 {
 	return strncmp(((const struct el_node *) pa)->ip, ((const struct el_node *) pb)->ip, EL_IP_SIZE);
-}
-
-/*!
- * \brief Send audio from asterisk to echolink to one node (currently connecting node).
- * \param nodep		Pointer to el_node struct.
- * \param which		Enum for VISIT used by twalk.
- * \param depth		Level of the node in the tree.
- */
-static void send_audio_only_one(const void *nodep, const VISIT which, void *closure)
-{
-	struct el_node *node = *(struct el_node **) nodep;
-	struct el_instance *instp = node->instp;
-	struct el_pvt *p = node->pvt;
-	struct sockaddr_in sin;
-	struct el_node *node_lookup = closure;
-
-	if ((which == leaf) || (which == postorder)) {
-		if (strncmp(node->ip, node_lookup->ip, EL_IP_SIZE) == 0) {
-			memset(&sin, 0, sizeof(sin));
-			sin.sin_family = AF_INET;
-			sin.sin_port = htons(instp->audio_port);
-			sin.sin_addr.s_addr = inet_addr(node->ip);
-
-			p->audio.version = 3;
-			p->audio.pad = 0;
-			p->audio.ext = 0;
-			p->audio.csrc = 0;
-			p->audio.marker = 0;
-			p->audio.payt = 3;
-			p->audio.seqnum = htons(node->seqnum++);
-			p->audio.time = htonl(0);
-			p->audio.ssrc = htonl(instp->mynode);
-
-			sendto(instp->audio_sock, (char *) &p->audio, sizeof(p->audio), 0, (struct sockaddr *) &sin, sizeof(sin));
-
-			instp->tx_audio_packets++;
-			node->tx_audio_packets++;
-		}
-	}
 }
 
 /*!
@@ -2091,113 +2116,160 @@ static void lookup_node_callsign(const void *nodep, const VISIT which, void *clo
 }
 
 /*!
- * \brief Send connection information to connected nodes.
+ * \brief Collect target info for sending connection information to connected nodes.
  * \param nodep		Pointer to el_node struct.
  * \param which		Enum for VISIT used by twalk.
- * \param depth		Level of the node in the tree.
+ * \param closure	Pointer to pending_info_vector to populate.
  */
-static void send_info(const void *nodep, const VISIT which, const int depth)
+static void collect_info_node(const void *nodep, const VISIT which, void *closure)
 {
 	struct el_node *node = *(struct el_node **) nodep;
-	struct el_instance *instp = node->instp;
-	struct sockaddr_in sin;
-	struct ast_str *pkt = NULL;
-
-	pkt = ast_str_create(EL_INIT_BUFFER);
-	if (!pkt) {
-		return;
-	}
+	struct pending_info_vector *pending = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		memset(&sin, 0, sizeof(sin));
-		sin.sin_family = AF_INET;
-		sin.sin_port = htons(instp->audio_port);
-		sin.sin_addr.s_addr = inet_addr(node->ip);
+		struct el_instance *instp = node->instp;
+		struct pending_info item = {
+			.sock = instp->audio_sock,
+			.instp = instp,
+			.pvt = (node->ready && node->pvt) ? node->pvt : NULL,
+		};
 
-		ast_str_set(&pkt, 0, EL_WELCOME_MESSAGE, instp->astnode, instp->mycall, instp->mynode);
+		item.sin.sin_family = AF_INET;
+		item.sin.sin_port = htons(instp->audio_port);
+		item.sin.sin_addr.s_addr = inet_addr(node->ip);
 
-		if (instp->mymessage[0] != '\0') {
-			ast_str_append(&pkt, 0, "%s\n\n", instp->mymessage);
+		if (item.pvt) {
+			ao2_ref(item.pvt, +1);
 		}
-
-		if (node->ready && node->pvt) {
-			struct el_pvt *p = node->pvt;
-
-			ast_mutex_lock(&p->lock);
-			if (p->linkstr) {
-				ast_str_append(&pkt, 0, "Systems Linked:\r%s", ast_str_buffer(p->linkstr));
-			}
-			ast_mutex_unlock(&p->lock);
+		if (AST_VECTOR_APPEND(pending, item)) {
+			ast_log(LOG_ERROR, "Unable to append pending info item.\n");
+			ao2_cleanup(item.pvt);
+			return;
 		}
-
-		sendto(instp->audio_sock, ast_str_buffer(pkt), ast_str_strlen(pkt), 0, (struct sockaddr *) &sin, sizeof(sin));
 		instp->tx_ctrl_packets++;
 		node->tx_ctrl_packets++;
 	}
-	ast_free(pkt);
 }
 
 /*!
- * \brief Send a heartbeat packet to connected nodes.
+ * \brief Send connection information to connected nodes outside el_nodelist_lock.
+ */
+static void send_info_all(void)
+{
+	struct pending_info_vector pending;
+	size_t i;
+
+	if (AST_VECTOR_INIT(&pending, 16)) {
+		ast_log(LOG_ERROR, "Unable to allocate pending info list.\n");
+		return;
+	}
+
+	ast_mutex_lock(&el_nodelist_lock);
+	twalk_r(el_node_list, collect_info_node, &pending);
+	ast_mutex_unlock(&el_nodelist_lock);
+
+	for (i = 0; i < AST_VECTOR_SIZE(&pending); ++i) {
+		struct pending_info item = AST_VECTOR_GET(&pending, i);
+		struct el_instance *instp = item.instp;
+		struct ast_str *pkt = ast_str_create(EL_INIT_BUFFER);
+
+		if (!pkt) {
+			ao2_cleanup(item.pvt);
+			continue;
+		}
+
+		ast_str_set(&pkt, 0, EL_WELCOME_MESSAGE, instp->astnode, instp->mycall, instp->mynode);
+		if (instp->mymessage[0] != '\0') {
+			ast_str_append(&pkt, 0, "%s\n\n", instp->mymessage);
+		}
+		if (item.pvt) {
+			ast_mutex_lock(&item.pvt->lock);
+			if (item.pvt->linkstr) {
+				ast_str_append(&pkt, 0, "Systems Linked:\r%s", ast_str_buffer(item.pvt->linkstr));
+			}
+			ast_mutex_unlock(&item.pvt->lock);
+			ao2_ref(item.pvt, -1);
+		}
+
+		sendto(item.sock, ast_str_buffer(pkt), ast_str_strlen(pkt), 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+		ast_free(pkt);
+	}
+
+	AST_VECTOR_FREE(&pending);
+}
+
+/*!
+ * \brief Collect heartbeat targets and decrement countdowns under el_nodelist_lock.
  * \param nodep		Pointer to eldb struct.
  * \param which		Enum for VISIT used by twalk.
- * \param closure	Pointer to el_node struct for lookup.
+ * \param closure	Pointer to heartbeat_walk_closure.
  */
-static void send_heartbeat(const void *nodep, const VISIT which, void *closure)
+static void collect_heartbeat(const void *nodep, const VISIT which, void *closure)
 {
 	struct el_node *node = *(struct el_node **) nodep;
 	struct el_instance *instp = node->instp;
-	struct sockaddr_in sin;
-	struct el_node *node_lookup = closure;
-	unsigned char sdes_packet[256];
-	int sdes_length;
+	struct heartbeat_walk_closure *cl = closure;
 
 	if ((which == leaf) || (which == postorder)) {
+		struct pending_heartbeat item = {
+			.sock = instp->ctrl_sock,
+			.instp = instp,
+		};
+
 		if (node->heartbeat_countdown >= 0) {
 			node->heartbeat_countdown--;
 		}
 
 		if (node->heartbeat_countdown < 0) {
-			ast_copy_string(node_lookup->ip, node->ip, EL_IP_SIZE);
-			ast_copy_string(node_lookup->call, node->call, EL_CALL_SIZE);
-			ast_log(LOG_WARNING, "Countdown for Callsign %s, IP Address %s is negative.\n", node_lookup->call, node_lookup->ip);
+			ast_copy_string(cl->node_lookup->ip, node->ip, EL_IP_SIZE);
+			ast_copy_string(cl->node_lookup->call, node->call, EL_CALL_SIZE);
+			ast_log(LOG_WARNING, "Countdown for Callsign %s, IP Address %s is negative.\n", cl->node_lookup->call, cl->node_lookup->ip);
 		}
 
-		memset(sdes_packet, 0, sizeof(sdes_packet));
-		sdes_length = rtcp_make_sdes(sdes_packet, sizeof(sdes_packet), instp->mycall, instp->myname, instp->astnode);
+		item.sin.sin_family = AF_INET;
+		item.sin.sin_port = htons(instp->ctrl_port);
+		item.sin.sin_addr.s_addr = inet_addr(node->ip);
 
-		memset(&sin, 0, sizeof(sin));
-		sin.sin_family = AF_INET;
-		sin.sin_port = htons(instp->ctrl_port);
-		sin.sin_addr.s_addr = inet_addr(node->ip);
-		sendto(instp->ctrl_sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &sin, sizeof(sin));
-
+		if (AST_VECTOR_APPEND(cl->pend, item)) {
+			ast_log(LOG_ERROR, "Unable to append pending heartbeat item.\n");
+			return;
+		}
 		instp->tx_ctrl_packets++;
 		node->tx_ctrl_packets++;
 	}
 }
 
 /*!
- * \brief Send text message to connected nodes except sender.
+ * \brief Collect text message recipients under el_nodelist_lock (excluding sender).
  * \param nodep		Pointer to el_node struct.
  * \param which		Enum for VISIT used by twalk.
- * \param closure	Pointer to el_node struct for lookup.
+ * \param closure	Pointer to text_walk_closure.
  */
-static void send_text(const void *nodep, const VISIT which, void *closure)
+static void collect_text(const void *nodep, const VISIT which, void *closure)
 {
-	struct sockaddr_in sin;
 	struct el_node *node = *(struct el_node **) nodep;
-	struct el_node *node_lookup = closure;
+	struct text_walk_closure *cl = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		if (strncmp(node->ip, node_lookup->ip, sizeof(node->ip))) {
-			memset(&sin, 0, sizeof(sin));
-			sin.sin_family = AF_INET;
-			sin.sin_port = htons(node->instp->audio_port);
-			sin.sin_addr.s_addr = inet_addr(node->ip);
+		if (strncmp(node->ip, cl->node_lookup->ip, sizeof(node->ip)) && node->instp->text_packet && node->instp->text_packet_len > 0) {
+			struct pending_text item;
+			size_t copy_len = (size_t) node->instp->text_packet_len;
 
-			sendto(node->instp->audio_sock, node->instp->text_packet, node->instp->text_packet_len, 0, (struct sockaddr *) &sin, sizeof(sin));
+			if (copy_len > sizeof(item.packet)) {
+				copy_len = sizeof(item.packet);
+			}
+			memset(&item.sin, 0, sizeof(item.sin));
+			item.sin.sin_family = AF_INET;
+			item.sin.sin_port = htons(node->instp->audio_port);
+			item.sin.sin_addr.s_addr = inet_addr(node->ip);
+			item.sock = node->instp->audio_sock;
+			memcpy(item.packet, node->instp->text_packet, copy_len);
+			item.len = (int) copy_len;
 
+			if (AST_VECTOR_APPEND(cl->pend, item)) {
+				ast_log(LOG_ERROR, "Unable to append pending text item.\n");
+				return;
+			}
 			node->instp->tx_audio_packets++;
 			node->tx_audio_packets++;
 		}
@@ -2340,13 +2412,29 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 	ptr = buf + 6;
 	if (!memcmp(buf, "oNDATA", 6) && *ptr != '\r' && (textptr = strchr(ptr, '>')) != NULL) {
 		if ((textptr - ptr) < EL_CALL_SIZE) {
-			instp->text_packet = buf;
-			instp->text_packet_len = buf_len;
-			ast_mutex_lock(&el_nodelist_lock);
-			twalk_r(el_node_list, send_text, node_lookup);
-			ast_mutex_unlock(&el_nodelist_lock);
-			instp->text_packet = NULL;
-			instp->text_packet_len = 0;
+			struct pending_text_vector pending;
+			struct text_walk_closure cl = {
+				.node_lookup = node_lookup,
+				.pend = &pending,
+			};
+			size_t idx;
+
+			if (!AST_VECTOR_INIT(&pending, 16)) {
+				instp->text_packet = buf;
+				instp->text_packet_len = buf_len;
+				ast_mutex_lock(&el_nodelist_lock);
+				twalk_r(el_node_list, collect_text, &cl);
+				ast_mutex_unlock(&el_nodelist_lock);
+				instp->text_packet = NULL;
+				instp->text_packet_len = 0;
+
+				for (idx = 0; idx < AST_VECTOR_SIZE(&pending); ++idx) {
+					struct pending_text item = AST_VECTOR_GET(&pending, idx);
+
+					sendto(item.sock, item.packet, item.len, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+				}
+				AST_VECTOR_FREE(&pending);
+			}
 
 			textptr = strchr(textptr, '\r');
 			if (textptr) {
@@ -2599,11 +2687,46 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 
 	if (p->txindex >= BLOCKING_FACTOR) {
 		struct el_node node_lookup;
+		struct el_node **found_key;
+		struct sockaddr_in audio_sin;
+		struct gsmVoice_t audio_pkt;
+		int audio_sock = -1;
+		int send_audio = 0;
 
 		ast_copy_string(node_lookup.ip, p->ip, sizeof(node_lookup.ip));
 		ast_mutex_lock(&el_nodelist_lock);
-		twalk_r(el_node_list, send_audio_only_one, &node_lookup);
+		found_key = (struct el_node **) tfind(&node_lookup, &el_node_list, compare_ip);
+		if (found_key && (*found_key)->pvt) {
+			struct el_node *node = *found_key;
+			struct el_instance *target_instp = node->instp;
+			struct el_pvt *target_p = node->pvt;
+
+			memset(&audio_sin, 0, sizeof(audio_sin));
+			audio_sin.sin_family = AF_INET;
+			audio_sin.sin_port = htons(target_instp->audio_port);
+			audio_sin.sin_addr.s_addr = inet_addr(node->ip);
+
+			target_p->audio.version = 3;
+			target_p->audio.pad = 0;
+			target_p->audio.ext = 0;
+			target_p->audio.csrc = 0;
+			target_p->audio.marker = 0;
+			target_p->audio.payt = 3;
+			target_p->audio.seqnum = htons(node->seqnum++);
+			target_p->audio.time = htonl(0);
+			target_p->audio.ssrc = htonl(target_instp->mynode);
+
+			audio_pkt = target_p->audio;
+			audio_sock = target_instp->audio_sock;
+			target_instp->tx_audio_packets++;
+			node->tx_audio_packets++;
+			send_audio = 1;
+		}
 		ast_mutex_unlock(&el_nodelist_lock);
+
+		if (send_audio) {
+			sendto(audio_sock, (char *) &audio_pkt, sizeof(audio_pkt), 0, (struct sockaddr *) &audio_sin, sizeof(audio_sin));
+		}
 		p->txindex = 0;
 	}
 
@@ -2752,6 +2875,9 @@ static struct ast_channel *el_request(const char *type, struct ast_format_cap *c
 static int el_do_dbdump(int fd, int argc, const char *const *argv)
 {
 	char c;
+	struct eldb_vector entries;
+	size_t i;
+
 	if (argc < 2) {
 		return RESULT_SHOWUSAGE;
 	}
@@ -2761,17 +2887,29 @@ static int el_do_dbdump(int fd, int argc, const char *const *argv)
 		c = tolower(*argv[2]);
 	}
 
+	if (AST_VECTOR_INIT(&entries, 64)) {
+		ast_log(LOG_ERROR, "Unable to allocate database dump list.\n");
+		return RESULT_FAILURE;
+	}
+
 	ast_mutex_lock(&el_db_lock);
 
 	if (c == 'i') {
-		twalk_r(el_db_ipaddr, print_nodes, &fd);
+		twalk_r(el_db_ipaddr, collect_nodes, &entries);
 	} else if (c == 'c') {
-		twalk_r(el_db_callsign, print_nodes, &fd);
+		twalk_r(el_db_callsign, collect_nodes, &entries);
 	} else {
-		twalk_r(el_db_nodenum, print_nodes, &fd);
+		twalk_r(el_db_nodenum, collect_nodes, &entries);
 	}
 
 	ast_mutex_unlock(&el_db_lock);
+
+	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
+		struct eldb node = AST_VECTOR_GET(&entries, i);
+
+		ast_cli(fd, "%s|%s|%s\n", node.nodenum, node.callsign, node.ipaddr);
+	}
+	AST_VECTOR_FREE(&entries);
 	return RESULT_SUCCESS;
 }
 
@@ -2836,10 +2974,25 @@ static int el_do_dbget(int fd, int argc, const char *const *argv)
  */
 static int el_do_show_nodes(int fd, int argc, const char *const *argv)
 {
-	ast_cli(fd, "   Node  Call Sign  IP Address        Name\n");
+	struct el_node_info_vector entries;
+	size_t i;
+
+	if (AST_VECTOR_INIT(&entries, 16)) {
+		ast_log(LOG_ERROR, "Unable to allocate connected nodes list.\n");
+		return RESULT_FAILURE;
+	}
+
 	ast_mutex_lock(&el_nodelist_lock);
-	twalk_r(el_node_list, print_connected_nodes, &fd);
+	twalk_r(el_node_list, collect_connected_nodes, &entries);
 	ast_mutex_unlock(&el_nodelist_lock);
+
+	ast_cli(fd, "   Node  Call Sign  IP Address        Name\n");
+	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
+		struct el_node_info entry = AST_VECTOR_GET(&entries, i);
+
+		ast_cli(fd, "%7i  %-10s %-15s   %-32s\n", entry.nodenum, entry.call, entry.ip, entry.name);
+	}
+	AST_VECTOR_FREE(&entries);
 	return RESULT_SUCCESS;
 }
 
@@ -2853,6 +3006,8 @@ static int el_do_show_nodes(int fd, int argc, const char *const *argv)
 static int el_do_show_stats(int fd, int argc, const char *const *argv)
 {
 	struct el_node_count count;
+	struct el_node_stat_vector entries;
+	size_t i;
 
 	/* make sure we have an instance */
 	if (!instances[0]) {
@@ -2860,11 +3015,17 @@ static int el_do_show_stats(int fd, int argc, const char *const *argv)
 		return RESULT_SUCCESS;
 	}
 
-	/* count the inbound and outbound nodes */
+	if (AST_VECTOR_INIT(&entries, 16)) {
+		ast_log(LOG_ERROR, "Unable to allocate node stats list.\n");
+		return RESULT_FAILURE;
+	}
+
+	/* count the inbound and outbound nodes and snapshot per-node stats */
 	memset(&count, 0, sizeof(count));
 	count.instp = instances[0];
 	ast_mutex_lock(&el_nodelist_lock);
 	twalk_r(el_node_list, count_users, &count);
+	twalk_r(el_node_list, collect_node_stats, &entries);
 	ast_mutex_unlock(&el_nodelist_lock);
 
 	ast_cli(fd, "Inbound connections  %i\n", count.inbound);
@@ -2874,9 +3035,13 @@ static int el_do_show_stats(int fd, int argc, const char *const *argv)
 	ast_cli(fd, " System  %10i %10i %10i %10i           %10i\n", instances[0]->rx_ctrl_packets, instances[0]->tx_ctrl_packets,
 		instances[0]->rx_audio_packets, instances[0]->tx_audio_packets, instances[0]->rx_bad_packets);
 
-	ast_mutex_lock(&el_nodelist_lock);
-	twalk_r(el_node_list, print_node_stats, &fd);
-	ast_mutex_unlock(&el_nodelist_lock);
+	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
+		struct el_node_stat entry = AST_VECTOR_GET(&entries, i);
+
+		ast_cli(fd, "%7i  %10i %10i %10i %10i %7.2f\n", entry.nodenum, entry.rx_ctrl_packets, entry.tx_ctrl_packets,
+			entry.rx_audio_packets, entry.tx_audio_packets, entry.jitter);
+	}
+	AST_VECTOR_FREE(&entries);
 
 	return RESULT_SUCCESS;
 }
@@ -3816,7 +3981,6 @@ static void *el_reader(void *data)
 	socklen_t fromlen;
 	ssize_t recvlen;
 	time_t now;
-	struct tm *tm;
 	struct el_node **found_key;
 	struct rtcp_sdes_request items;
 	char call_name[128];
@@ -3851,16 +4015,21 @@ static void *el_reader(void *data)
 		time(&now);
 
 		if (instp->aprstime <= now) {
+			char lastcall[EL_CALL_SIZE];
+
 			instp->aprstime = now + EL_APRS_INTERVAL;
+			ast_copy_string(lastcall, instp->lastcall, sizeof(lastcall));
+			ast_mutex_unlock(&instp->lock);
 
 			if (sin_aprs.sin_port) { /* a zero port indicates that we never resolved the host name */
-				char aprsstr[512], aprscall[256], gps_data[100], latc, lonc;
+				char aprsstr[512], aprscall[256], aprs_display[EL_APRS_SIZE], gps_data[100], latc, lonc;
 				unsigned char sdes_packet[256];
 				unsigned long long u_mono;
 				float lat, lon, mylat, mylon;
 				double latmin, lonmin;
 				int sdes_length, from_GPS = 0, latdeg, londeg;
 				struct el_node_count count;
+				struct tm tm_buf;
 				time_t now_mono, was_mono;
 
 				memset(&count, 0, sizeof(count));
@@ -3868,15 +4037,21 @@ static void *el_reader(void *data)
 				ast_mutex_lock(&el_nodelist_lock);
 				twalk_r(el_node_list, count_users, &count);
 				ast_mutex_unlock(&el_nodelist_lock);
-				tm = gmtime(&now);
+				gmtime_r(&now, &tm_buf);
 
 				if (!count.outbound) { /* if no outbound users */
+					snprintf(aprs_display, sizeof(aprs_display), " On @ %02d%02d [%d/%d]", tm_buf.tm_hour, tm_buf.tm_min,
+						count.inbound, instp->maxstns);
+					ast_mutex_lock(&instp->lock);
 					snprintf(instp->login_display, EL_NAME_SIZE + EL_CALL_SIZE, "%s [%d/%d]", instp->myqth, count.inbound, instp->maxstns);
-					snprintf(instp->aprs_display, EL_APRS_SIZE, " On @ %02d%02d [%d/%d]", tm->tm_hour, tm->tm_min, count.inbound,
-						instp->maxstns);
+					ast_copy_string(instp->aprs_display, aprs_display, sizeof(instp->aprs_display));
+					ast_mutex_unlock(&instp->lock);
 				} else {
-					snprintf(instp->login_display, EL_NAME_SIZE + EL_CALL_SIZE, "In Conference %s", instp->lastcall);
-					snprintf(instp->aprs_display, EL_APRS_SIZE, "=N%s @ %02d%02d", instp->lastcall, tm->tm_hour, tm->tm_min);
+					snprintf(aprs_display, sizeof(aprs_display), "=N%s @ %02d%02d", lastcall, tm_buf.tm_hour, tm_buf.tm_min);
+					ast_mutex_lock(&instp->lock);
+					snprintf(instp->login_display, EL_NAME_SIZE + EL_CALL_SIZE, "In Conference %s", lastcall);
+					ast_copy_string(instp->aprs_display, aprs_display, sizeof(instp->aprs_display));
+					ast_mutex_unlock(&instp->lock);
 				}
 
 				mylat = instp->lat;
@@ -3922,7 +4097,7 @@ static void *el_reader(void *data)
 
 				snprintf(aprsstr, sizeof(aprsstr), ")EL-%-6.6s!%02d%05.2f%cE%03d%05.2f%c0PHG%d%d%d%d/%06d/%03d%s", instp->mycall,
 					latdeg, latmin, latc, londeg, lonmin, lonc, instp->power, instp->height, instp->gain, instp->dir,
-					(int) ((instp->freq * 1000) + 0.5), (int) (instp->tone + 0.05), instp->aprs_display);
+					(int) ((instp->freq * 1000) + 0.5), (int) (instp->tone + 0.05), aprs_display);
 
 				ast_debug(4, "APRS out%s: %s.\n", from_GPS ? " (GPS)" : "", aprsstr);
 				snprintf(aprscall, sizeof(aprscall), "%s/%s", instp->mycall, instp->mycall);
@@ -3949,9 +4124,9 @@ static void *el_reader(void *data)
 
 			el_sleeptime = 0;
 			el_login_sleeptime = 0;
+		} else {
+			ast_mutex_unlock(&instp->lock);
 		}
-
-		ast_mutex_unlock(&instp->lock);
 		/*
 		 * poll for activity
 		 */
@@ -3963,18 +4138,38 @@ static void *el_reader(void *data)
 
 		if (heartbeat_timer <= 0) {
 			struct el_node node_lookup;
+			struct pending_heartbeat_vector pending;
+			struct heartbeat_walk_closure cl = {
+				.node_lookup = &node_lookup,
+				.pend = &pending,
+			};
+			size_t idx;
 
 			heartbeat_timer = KEEPALIVE_TIME;
 			node_lookup.ip[0] = '\0';
 
-			ast_mutex_lock(&el_nodelist_lock);
-			/* If twalk finds a dead node, it puts the IP address in the node_lookup.ip
-			 * field and we disconnect that node after the walk.  This is done to avoid disconnecting
-			 * nodes while we are walking the tree, which can cause deadlocks if we have to acquire
-			 * the node list lock to disconnect a node while we are walking the tree.
-			 */
-			twalk_r(el_node_list, send_heartbeat, &node_lookup);
-			ast_mutex_unlock(&el_nodelist_lock);
+			if (!AST_VECTOR_INIT(&pending, 16)) {
+				ast_mutex_lock(&el_nodelist_lock);
+				/* If twalk finds a dead node, it puts the IP address in the node_lookup.ip
+				 * field and we disconnect that node after the walk.  This is done to avoid disconnecting
+				 * nodes while we are walking the tree, which can cause deadlocks if we have to acquire
+				 * the node list lock to disconnect a node while we are walking the tree.
+				 */
+				twalk_r(el_node_list, collect_heartbeat, &cl);
+				ast_mutex_unlock(&el_nodelist_lock);
+
+				for (idx = 0; idx < AST_VECTOR_SIZE(&pending); ++idx) {
+					struct pending_heartbeat item = AST_VECTOR_GET(&pending, idx);
+					unsigned char sdes_packet[256];
+					int sdes_length;
+
+					memset(sdes_packet, 0, sizeof(sdes_packet));
+					sdes_length =
+						rtcp_make_sdes(sdes_packet, sizeof(sdes_packet), item.instp->mycall, item.instp->myname, item.instp->astnode);
+					sendto(item.sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+				}
+				AST_VECTOR_FREE(&pending);
+			}
 
 			/* If twalk finds multiple dead nodes, the last dead node will be in node_lookup.ip field
 			 * and disconnected.  If there are multiple dead nodes, it will take multiple heartbeat loops to find
@@ -4193,9 +4388,7 @@ static void *el_reader(void *data)
 									}
 								}
 							}
-							ast_mutex_lock(&el_nodelist_lock);
-							twalk(el_node_list, send_info);
-							ast_mutex_unlock(&el_nodelist_lock);
+							send_info_all();
 						} else {
 							/* a call for this IP is already being initialized */
 							ast_mutex_unlock(&el_nodelist_lock);
