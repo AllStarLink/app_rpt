@@ -4538,8 +4538,6 @@ static void *el_reader(void *data)
 							ast_mutex_unlock(&p->lock);
 						}
 
-						char node_call[EL_CALL_SIZE];
-
 						ast_mutex_lock(&el_nodelist_lock);
 						node->heartbeat_countdown = instp->rtcptimeout;
 						node->rx_audio_packets++;
