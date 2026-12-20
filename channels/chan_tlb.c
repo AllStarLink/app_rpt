@@ -1000,15 +1000,15 @@ static int TLB_hangup(struct ast_channel *ast)
 
 		ast_mutex_lock(&instp->lock);
 		if (!ast_strlen_zero(p->ip)) {
+			struct TLB_node **found;
+
 			ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
 			instp->TLB_node_test.port = p->port;
 			/* Only delete the tree entry if it belongs to this channel,
 			 * so a rejected duplicate cannot tear down an existing call. */
-			{
-				struct TLB_node **found = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
-				if (found && *found && (*found)->p == p) {
-					find_delete(instp, &instp->TLB_node_test, NULL);
-				}
+			found = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
+			if (found && *found && (*found)->p == p) {
+				find_delete(instp, &instp->TLB_node_test, NULL);
 			}
 		}
 		p->owner = NULL;
@@ -2083,7 +2083,7 @@ static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxco
 static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec,
 	struct ast_channel **answer_chan, struct ast_channel **pbx_start_chan)
 {
-	struct TLB_node *TLB_node_key = NULL;
+	struct TLB_node **found_node, *TLB_node_key = NULL;
 	struct ast_channel *chan;
 	struct ast_config *cfg = NULL;
 	struct ast_flags zeroflag = { 0 };
@@ -2197,26 +2197,24 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 		 * the existing node). */
 	}
 
-	{
-		struct TLB_node **found_node = tsearch(TLB_node_key, &TLB_node_list, compare_ip);
-		if (!found_node || *found_node != TLB_node_key) {
-			ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
-				TLB_node_key->port & 0xffff);
-			if (inbound_call) {
-				/* Prevent TLB_hangup() from deleting the node that won
-				 * the race (or any node) by IP while tearing down our
-				 * duplicate channel. */
-				p->ip[0] = '\0';
-				ast_hangup(chan);
-				p = NULL;
-			} else if (!instp->confmode && p) {
-				/* Rejected duplicate outbound attempt: make sure this
-				 * channel does not claim the peer's IP. */
-				p->ip[0] = '\0';
-			}
-			ast_free(TLB_node_key);
-			return -1;
+	found_node = tsearch(TLB_node_key, &TLB_node_list, compare_ip);
+	if (!found_node || *found_node != TLB_node_key) {
+		ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
+			TLB_node_key->port & 0xffff);
+		if (inbound_call) {
+			/* Prevent TLB_hangup() from deleting the node that won
+			 * the race (or any node) by IP while tearing down our
+			 * duplicate channel. */
+			p->ip[0] = '\0';
+			ast_hangup(chan);
+			p = NULL;
+		} else if (!instp->confmode && p) {
+			/* Rejected duplicate outbound attempt: make sure this
+			 * channel does not claim the peer's IP. */
+			p->ip[0] = '\0';
 		}
+		ast_free(TLB_node_key);
+		return -1;
 	}
 	ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
 
