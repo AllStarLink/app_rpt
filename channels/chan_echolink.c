@@ -520,20 +520,17 @@ struct unkey_walk_closure {
 };
 
 struct pending_info {
-	int sock;
 	struct sockaddr_in sin;
 	struct el_instance *instp;
 	struct el_pvt *pvt; /* AO2 reference owned while queued */
 };
 
 struct pending_heartbeat {
-	int sock;
 	struct sockaddr_in sin;
 	struct el_instance *instp;
 };
 
 struct pending_text {
-	int sock;
 	struct sockaddr_in sin;
 };
 
@@ -2130,7 +2127,6 @@ static void collect_info_node(const void *nodep, const VISIT which, void *closur
 	if ((which == leaf) || (which == postorder)) {
 		struct el_instance *instp = node->instp;
 		struct pending_info item = {
-			.sock = instp->audio_sock,
 			.instp = instp,
 			.pvt = (node->ready && node->pvt) ? node->pvt : NULL,
 		};
@@ -2192,7 +2188,7 @@ static void send_info_all(void)
 			ao2_ref(item.pvt, -1);
 		}
 
-		sendto(item.sock, ast_str_buffer(pkt), ast_str_strlen(pkt), 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+		sendto(item.instp->audio_sock, ast_str_buffer(pkt), ast_str_strlen(pkt), 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
 		ast_free(pkt);
 	}
 
@@ -2213,7 +2209,6 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 
 	if ((which == leaf) || (which == postorder)) {
 		struct pending_heartbeat item = {
-			.sock = instp->ctrl_sock,
 			.instp = instp,
 		};
 
@@ -2259,7 +2254,6 @@ static void collect_text(const void *nodep, const VISIT which, void *closure)
 			item.sin.sin_family = AF_INET;
 			item.sin.sin_port = htons(node->instp->audio_port);
 			item.sin.sin_addr.s_addr = inet_addr(node->ip);
-			item.sock = node->instp->audio_sock;
 
 			if (AST_VECTOR_APPEND(cl->pend, item)) {
 				ast_log(LOG_ERROR, "Unable to append pending text item.\n");
@@ -2423,7 +2417,8 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 				for (idx = 0; idx < AST_VECTOR_SIZE(&pending); ++idx) {
 					struct pending_text item = AST_VECTOR_GET(&pending, idx);
 
-					sendto(item.sock, buf, buf_len, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+					/* instp->audio_sock is relativley "fixed" so access out of a lock is "ok" */
+					sendto(instp->audio_sock, buf, buf_len, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
 				}
 				AST_VECTOR_FREE(&pending);
 			}
@@ -4169,9 +4164,10 @@ static void *el_reader(void *data)
 					int sdes_length;
 
 					memset(sdes_packet, 0, sizeof(sdes_packet));
+					/* instp->ctrl_sock is relativley "fixed" so access out of a lock is "ok" */
 					sdes_length =
 						rtcp_make_sdes(sdes_packet, sizeof(sdes_packet), item.instp->mycall, item.instp->myname, item.instp->astnode);
-					sendto(item.sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+					sendto(item.instp->ctrl_sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
 				}
 				AST_VECTOR_FREE(&pending);
 			}
