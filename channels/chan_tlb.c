@@ -996,10 +996,13 @@ static int TLB_hangup(struct ast_channel *ast)
 	struct sockaddr_in sin;
 
 	if (!instp->confmode) {
+		int no_ip;
+
 		ast_debug(1, "Sent bye to IP address %s\n", p->ip);
 
 		ast_mutex_lock(&instp->lock);
-		if (!ast_strlen_zero(p->ip)) {
+		no_ip = ast_strlen_zero(p->ip);
+		if (!no_ip) {
 			struct TLB_node **found;
 
 			ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
@@ -1015,7 +1018,7 @@ static int TLB_hangup(struct ast_channel *ast)
 		p->hangup = 0;
 		ast_mutex_unlock(&instp->lock);
 
-		if (!ast_strlen_zero(p->ip)) {
+		if (!no_ip) {
 			n = rtcp_make_bye(bye, sizeof(bye), "disconnected");
 			sin.sin_family = AF_INET;
 			sin.sin_addr.s_addr = inet_addr(p->ip);
