@@ -449,8 +449,6 @@ struct el_instance {
 	time_t aprstime;
 	time_t starttime;
 	char lastcall[EL_CALL_SIZE];
-	int text_packet_len;
-	char *text_packet;
 	char login_display[EL_NAME_SIZE + EL_CALL_SIZE];
 	char aprs_display[EL_APRS_SIZE];
 	uint32_t rx_audio_packets;
@@ -537,8 +535,6 @@ struct pending_heartbeat {
 struct pending_text {
 	int sock;
 	struct sockaddr_in sin;
-	char packet[1024];
-	int len;
 };
 
 struct el_node_info {
@@ -574,6 +570,7 @@ struct heartbeat_walk_closure {
 };
 
 struct text_walk_closure {
+	struct el_instance *instp;
 	struct el_node *node_lookup;
 	struct pending_text_vector *pend;
 };
@@ -1466,9 +1463,7 @@ static int el_call(struct ast_channel *chan, const char *dest, int timeout)
 		return -1;
 	}
 
-	ast_mutex_lock(&instp->lock);
 	process_cmd(buf, sizeof(buf), "127.0.0.1", instp, &node_lookup);
-	ast_mutex_unlock(&instp->lock);
 
 	ast_setstate(chan, AST_STATE_RINGING);
 
@@ -1601,14 +1596,16 @@ static int el_hangup(struct ast_channel *chan)
 	/* send 20 bye packets to insure that they receive this disconnect */
 	for (i = 0; i < 20; i++) {
 		sendto(instp->ctrl_sock, bye, n, 0, (struct sockaddr *) &sin, sizeof(sin));
-		instp->tx_ctrl_packets++;
+		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
 	}
 
 	time(&now);
 
+	ast_mutex_lock(&instp->lock);
 	if (instp->starttime < (now - EL_APRS_START_DELAY)) {
 		instp->aprstime = now;
 	}
+	ast_mutex_unlock(&instp->lock);
 
 	ast_debug(1, "Hanging up (%s).\n", ast_channel_name(chan));
 	if (!ast_channel_tech_pvt(chan)) {
@@ -1643,10 +1640,14 @@ static int el_indicate(struct ast_channel *chan, int cond, const void *data, siz
 
 	switch (cond) {
 	case AST_CONTROL_RADIO_KEY:
+		ast_mutex_lock(&p->lock);
 		p->txkey = 1;
+		ast_mutex_unlock(&p->lock);
 		break;
 	case AST_CONTROL_RADIO_UNKEY:
+		ast_mutex_lock(&p->lock);
 		p->txkey = 0;
+		ast_mutex_unlock(&p->lock);
 		break;
 	case AST_CONTROL_HANGUP:
 		return -1;
@@ -2146,7 +2147,7 @@ static void collect_info_node(const void *nodep, const VISIT which, void *closur
 			ao2_cleanup(item.pvt);
 			return;
 		}
-		instp->tx_ctrl_packets++;
+		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
 		node->tx_ctrl_packets++;
 	}
 }
@@ -2234,7 +2235,7 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 			ast_log(LOG_ERROR, "Unable to append pending heartbeat item.\n");
 			return;
 		}
-		instp->tx_ctrl_packets++;
+		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
 		node->tx_ctrl_packets++;
 	}
 }
@@ -2251,26 +2252,20 @@ static void collect_text(const void *nodep, const VISIT which, void *closure)
 	struct text_walk_closure *cl = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		if (strncmp(node->ip, cl->node_lookup->ip, sizeof(node->ip)) && node->instp->text_packet && node->instp->text_packet_len > 0) {
+		if (node->instp == cl->instp && strncmp(node->ip, cl->node_lookup->ip, sizeof(node->ip))) {
 			struct pending_text item;
-			size_t copy_len = (size_t) node->instp->text_packet_len;
 
-			if (copy_len > sizeof(item.packet)) {
-				copy_len = sizeof(item.packet);
-			}
 			memset(&item.sin, 0, sizeof(item.sin));
 			item.sin.sin_family = AF_INET;
 			item.sin.sin_port = htons(node->instp->audio_port);
 			item.sin.sin_addr.s_addr = inet_addr(node->ip);
 			item.sock = node->instp->audio_sock;
-			memcpy(item.packet, node->instp->text_packet, copy_len);
-			item.len = (int) copy_len;
 
 			if (AST_VECTOR_APPEND(cl->pend, item)) {
 				ast_log(LOG_ERROR, "Unable to append pending text item.\n");
 				return;
 			}
-			node->instp->tx_audio_packets++;
+			__atomic_fetch_add(&node->instp->tx_audio_packets, 1, __ATOMIC_RELAXED);
 			node->tx_audio_packets++;
 		}
 	}
@@ -2297,7 +2292,7 @@ static void send_text_one(struct el_node *node, const char *message)
 
 	snprintf(text, sizeof(text), "oNDATA%s>%s\r\n", node->instp->mycall, message);
 
-	node->instp->tx_audio_packets++;
+	__atomic_fetch_add(&node->instp->tx_audio_packets, 1, __ATOMIC_RELAXED);
 	node->tx_audio_packets++;
 	ast_mutex_unlock(&el_nodelist_lock);
 
@@ -2414,24 +2409,21 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 		if ((textptr - ptr) < EL_CALL_SIZE) {
 			struct pending_text_vector pending;
 			struct text_walk_closure cl = {
+				.instp = instp,
 				.node_lookup = node_lookup,
 				.pend = &pending,
 			};
 			size_t idx;
 
-			if (!AST_VECTOR_INIT(&pending, 16)) {
-				instp->text_packet = buf;
-				instp->text_packet_len = buf_len;
+			if (buf_len > 0 && !AST_VECTOR_INIT(&pending, 16)) {
 				ast_mutex_lock(&el_nodelist_lock);
 				twalk_r(el_node_list, collect_text, &cl);
 				ast_mutex_unlock(&el_nodelist_lock);
-				instp->text_packet = NULL;
-				instp->text_packet_len = 0;
 
 				for (idx = 0; idx < AST_VECTOR_SIZE(&pending); ++idx) {
 					struct pending_text item = AST_VECTOR_GET(&pending, idx);
 
-					sendto(item.sock, item.packet, item.len, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+					sendto(item.sock, buf, buf_len, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
 				}
 				AST_VECTOR_FREE(&pending);
 			}
@@ -2472,6 +2464,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 	}
 
 	if (strcmp(buf, "o.rec") == 0) {
+		ast_mutex_lock(&instp->lock);
 		if (instp->fdr >= 0) {
 			close(instp->fdr);
 			instp->fdr = -1;
@@ -2482,13 +2475,14 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 				ast_debug(3, "Recording into %s started.\n", instp->fdr_file);
 			}
 		}
+		ast_mutex_unlock(&instp->lock);
 
 		return;
 	}
 
 	cmd = strtok_r(buf, delim, &saveptr);
 	if (!cmd) {
-		instp->rx_bad_packets++;
+		__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 		return;
 	}
 
@@ -2501,7 +2495,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 
 	if (conn == 0 || strcmp(cmd, "o.dconip") == 0) {
 		if (!arg1) {
-			instp->rx_bad_packets++;
+			__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 			return;
 		}
 
@@ -2532,7 +2526,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 		return;
 	}
 
-	instp->rx_bad_packets++;
+	__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 }
 
 /*!
@@ -2650,16 +2644,25 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 	struct sockaddr_in sin;
 	struct el_pvt *p = ast_channel_tech_pvt(chan);
 	struct el_instance *instp = p->instp;
+	int send_first = 0;
+	int txkey;
 
 	if (frame->frametype != AST_FRAME_VOICE) {
 		return 0;
 	}
 
+	ast_mutex_lock(&p->lock);
 	if (!p->firstsent) {
+		p->firstsent = 1;
+		send_first = 1;
+	}
+	txkey = p->txkey;
+	ast_mutex_unlock(&p->lock);
+
+	if (send_first) {
 		unsigned char sdes_packet[256];
 		int sdes_length;
 
-		p->firstsent = 1;
 		memset(sdes_packet, 0, sizeof(sdes_packet));
 		sdes_length = rtcp_make_sdes(sdes_packet, sizeof(sdes_packet), instp->mycall, instp->myname, instp->astnode);
 
@@ -2669,7 +2672,7 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 		sin.sin_addr.s_addr = inet_addr(p->ip);
 		sendto(instp->ctrl_sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &sin, sizeof(sin));
 
-		instp->tx_ctrl_packets++;
+		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
 	}
 
 	/* Asterisk to Echolink */
@@ -2681,7 +2684,7 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 		return 0;
 	}
 
-	if (p->txkey || p->txindex) {
+	if (txkey || p->txindex) {
 		memcpy(p->audio.data + (GSM_FRAME_SIZE * p->txindex++), frame->data.ptr, GSM_FRAME_SIZE);
 	}
 
@@ -2718,7 +2721,7 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 
 			audio_pkt = target_p->audio;
 			audio_sock = target_instp->audio_sock;
-			target_instp->tx_audio_packets++;
+			__atomic_fetch_add(&target_instp->tx_audio_packets, 1, __ATOMIC_RELAXED);
 			node->tx_audio_packets++;
 			send_audio = 1;
 		}
@@ -3032,8 +3035,10 @@ static int el_do_show_stats(int fd, int argc, const char *const *argv)
 	ast_cli(fd, "Outbound connections %i\n\n", count.outbound);
 
 	ast_cli(fd, "   Node     Rx Ctrl    Tx Ctrl   Rx Audio   Tx Audio Jitter(ms) Bad Packets\n");
-	ast_cli(fd, " System  %10i %10i %10i %10i           %10i\n", instances[0]->rx_ctrl_packets, instances[0]->tx_ctrl_packets,
-		instances[0]->rx_audio_packets, instances[0]->tx_audio_packets, instances[0]->rx_bad_packets);
+	ast_cli(fd, " System  %10u %10u %10u %10u           %10u\n", __atomic_load_n(&instances[0]->rx_ctrl_packets, __ATOMIC_RELAXED),
+		__atomic_load_n(&instances[0]->tx_ctrl_packets, __ATOMIC_RELAXED), __atomic_load_n(&instances[0]->rx_audio_packets, __ATOMIC_RELAXED),
+		__atomic_load_n(&instances[0]->tx_audio_packets, __ATOMIC_RELAXED),
+		__atomic_load_n(&instances[0]->rx_bad_packets, __ATOMIC_RELAXED));
 
 	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
 		struct el_node_stat entry = AST_VECTOR_GET(&entries, i);
@@ -3996,10 +4001,10 @@ static void *el_reader(void *data)
 	int heartbeat_timer;
 	int talker_elapsed;
 
-	time(&instp->starttime);
-	instp->aprstime = instp->starttime + EL_APRS_START_DELAY;
 	ast_debug(1, "Echolink reader thread started on %s.\n", instp->name);
 	ast_mutex_lock(&instp->lock);
+	time(&instp->starttime);
+	instp->aprstime = instp->starttime + EL_APRS_START_DELAY;
 
 	memset(&fds, 0, sizeof(fds));
 	fds[0].fd = instp->ctrl_sock;
@@ -4104,7 +4109,7 @@ static void *el_reader(void *data)
 				memset(sdes_packet, 0, sizeof(sdes_packet));
 				sdes_length = rtcp_make_el_sdes(sdes_packet, sizeof(sdes_packet), aprscall, aprsstr);
 				sendto(instp->ctrl_sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &sin_aprs, sizeof(sin_aprs));
-				instp->tx_ctrl_packets++;
+				__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
 
 			} else { /* we were unable to resolve the APRS host name - attempt to resolve it now */
 				struct hostent *ahp;
@@ -4191,7 +4196,7 @@ static void *el_reader(void *data)
 					/* send 20 bye packets to insure that they receive this disconnect */
 					for (i = 0; i < 20; i++) {
 						sendto(instp->ctrl_sock, bye, bye_length, 0, (struct sockaddr *) &sin, sizeof(sin));
-						instp->tx_ctrl_packets++;
+						__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
 					}
 
 					ast_verb(4, "Callsign %s RTCP timeout, removing connection.\n", node_lookup.call);
@@ -4222,7 +4227,7 @@ static void *el_reader(void *data)
 			struct el_node node_lookup;
 
 			fds[0].revents = 0;
-			instp->rx_ctrl_packets++;
+			__atomic_fetch_add(&instp->rx_ctrl_packets, 1, __ATOMIC_RELAXED);
 			fromlen = sizeof(struct sockaddr_in);
 			recvlen = recvfrom(instp->ctrl_sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *) &sin, &fromlen);
 			ast_copy_string(node_lookup.ip, ast_inet_ntoa(sin.sin_addr), EL_IP_SIZE);
@@ -4355,14 +4360,16 @@ static void *el_reader(void *data)
 										sin1.sin_port = htons(instp->ctrl_port);
 										for (i = 0; i < 20; i++) {
 											sendto(instp->ctrl_sock, bye, j, 0, (struct sockaddr *) &sin1, sizeof(sin1));
-											instp->tx_ctrl_packets++;
+											__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
 										}
 										instp->pending[x].fromip[0] = 0;
 									}
 									time(&now);
+									ast_mutex_lock(&instp->lock);
 									if (instp->starttime < (now - EL_APRS_START_DELAY)) {
 										instp->aprstime = now;
 									}
+									ast_mutex_unlock(&instp->lock);
 								} else { /* find empty one */
 									for (x = 0; x < MAXPENDING; x++) {
 										if (!instp->pending[x].fromip[0]) {
@@ -4376,9 +4383,12 @@ static void *el_reader(void *data)
 										ast_copy_string(instp->pending[x].fromip, node_lookup.ip, sizeof(instp->pending[x].fromip));
 										instp->pending[x].reqtime = ast_tvnow();
 										time(&now);
+										ast_mutex_lock(&instp->lock);
 										if (instp->starttime < (now - EL_APRS_START_DELAY)) {
 											instp->aprstime = now;
+											ast_mutex_unlock(&instp->lock);
 										} else {
+											ast_mutex_unlock(&instp->lock);
 											el_sleeptime = 0;
 											el_login_sleeptime = 0;
 										}
@@ -4394,7 +4404,7 @@ static void *el_reader(void *data)
 							ast_mutex_unlock(&el_nodelist_lock);
 						}
 					} else {
-						instp->rx_bad_packets++;
+						__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 					}
 				} else {
 					if (is_rtcp_bye((unsigned char *) buf, recvlen)) {
@@ -4402,7 +4412,7 @@ static void *el_reader(void *data)
 							ast_verb(4, "Disconnect from IP address %s, Callsign %s.\n", node_lookup.ip, node_lookup.call);
 						}
 					} else {
-						instp->rx_bad_packets++;
+						__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 					}
 				}
 			}
@@ -4414,7 +4424,7 @@ static void *el_reader(void *data)
 			struct el_node node_lookup;
 
 			fds[1].revents = 0;
-			instp->rx_audio_packets++;
+			__atomic_fetch_add(&instp->rx_audio_packets, 1, __ATOMIC_RELAXED);
 			current_packet_time = ast_tvnow();
 			fromlen = sizeof(struct sockaddr_in);
 			recvlen = recvfrom(instp->audio_sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *) &sin, &fromlen);
@@ -4458,9 +4468,12 @@ static void *el_reader(void *data)
 							ast_mutex_unlock(&p->lock);
 						}
 
+						char node_call[EL_CALL_SIZE];
+
 						ast_mutex_lock(&el_nodelist_lock);
 						node->heartbeat_countdown = instp->rtcptimeout;
 						node->rx_audio_packets++;
+						ast_copy_string(node_call, node->call, sizeof(node_call));
 
 						/* compute inter-arrival jitter */
 						time_difference = ast_tvdiff_ms(current_packet_time, node->last_packet_time);
@@ -4480,23 +4493,25 @@ static void *el_reader(void *data)
 							instp->current_talker = node;
 							instp->current_talker_start_time = current_packet_time;
 							clear_node_values = 1;
-							ast_debug(3, "Station %s started talking.\n", node->call);
+							ast_debug(3, "Station %s started talking.\n", node_call);
 							ast_mutex_unlock(&instp->lock);
 						} else {
 							/* see if this is a double - two stations talking at the same time */
 							if (node->nodenum != instp->current_talker->nodenum) {
+								struct el_node *talker = instp->current_talker;
 								char call[EL_CALL_SIZE];
-								char node_call[EL_CALL_SIZE];
 								int isdoubling;
 
-								ast_copy_string(call, instp->current_talker->call, sizeof(call));
+								ao2_ref(talker, +1);
 								ast_mutex_unlock(&instp->lock);
 
 								ast_mutex_lock(&el_nodelist_lock);
+								ast_copy_string(call, talker->call, sizeof(call));
 								isdoubling = node->isdoubling;
 								node->isdoubling = 1;
 								ast_copy_string(node_call, node->call, sizeof(node_call));
 								ast_mutex_unlock(&el_nodelist_lock);
+								ao2_ref(talker, -1);
 
 								if (!isdoubling) {
 									ast_debug(3, "Station %s is doubling with %s.\n", node_call, call);
@@ -4572,10 +4587,10 @@ static void *el_reader(void *data)
 								}
 
 							} else {
-								instp->rx_bad_packets++;
+								__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 							}
 						} else {
-							instp->rx_bad_packets++;
+							__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 						}
 
 						if (chan) {
@@ -4586,7 +4601,7 @@ static void *el_reader(void *data)
 						ao2_ref(node, -1);
 					} else {
 						ast_mutex_unlock(&el_nodelist_lock);
-						instp->rx_bad_packets++;
+						__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
 					}
 				}
 			}
@@ -4598,7 +4613,6 @@ static void *el_reader(void *data)
 			struct el_node *node;
 
 			if (ast_tvdiff_ms(ast_tvnow(), instp->current_talker_last_time) > AUDIO_TIMEOUT) {
-				ast_debug(3, "Station %s stopped talking.\n", instp->current_talker->call);
 				node = instp->current_talker;
 				instp->current_talker = NULL;
 				instp->current_talker_start_time = (struct timeval) { 0 };
@@ -4606,6 +4620,7 @@ static void *el_reader(void *data)
 				ast_mutex_unlock(&instp->lock);
 
 				ast_mutex_lock(&el_nodelist_lock);
+				ast_debug(3, "Station %s stopped talking.\n", node->call);
 				node->istimedout = 0;
 				node->isdoubling = 0;
 				ast_mutex_unlock(&el_nodelist_lock);
@@ -5021,9 +5036,7 @@ static int unload_module(void)
 		tdestroy(node_list, free_node);
 	}
 
-	if (el_db_callsign) {
-		el_db_delete_all_nodes();
-	}
+	el_db_delete_all_nodes();
 
 	ast_cli_unregister_multiple(el_cli, sizeof(el_cli) / sizeof(struct ast_cli_entry));
 	/* First, take us out of the channel loop */
