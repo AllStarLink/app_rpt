@@ -521,31 +521,14 @@ struct unkey_walk_closure {
 };
 
 struct pending_info {
-	struct sockaddr_in sin;
-	char ip[EL_IP_SIZE];
-	uint64_t generation;
-	struct el_instance *instp;
-	struct el_pvt *pvt; /* AO2 reference owned while queued */
-};
-
-struct pending_heartbeat {
-	struct sockaddr_in sin;
-	char ip[EL_IP_SIZE];
-	uint64_t generation;
-	struct el_instance *instp;
-};
-
-struct pending_text {
-	struct sockaddr_in sin;
-	char ip[EL_IP_SIZE];
-	uint64_t generation;
+	struct el_node *node; /* AO2 reference owned while queued */
+	struct el_pvt *pvt;	  /* AO2 reference owned while queued */
 };
 
 struct el_node_info {
-	unsigned int nodenum;
-	char call[EL_CALL_SIZE];
-	char ip[EL_IP_SIZE];
-	char name[EL_NAME_SIZE];
+	struct el_node *node;	 /* AO2 reference owned while queued; static fields (nodenum, ip) read directly */
+	char call[EL_CALL_SIZE]; /* Mutable via RTCP SDES; copied under el_nodelist_lock */
+	char name[EL_NAME_SIZE]; /* Mutable via RTCP SDES; copied under el_nodelist_lock */
 };
 
 struct el_node_stat {
@@ -570,21 +553,20 @@ static uint64_t el_last_generation;
 
 AST_VECTOR(pending_vector, struct pending_ctrl);
 AST_VECTOR(pending_info_vector, struct pending_info);
-AST_VECTOR(pending_heartbeat_vector, struct pending_heartbeat);
-AST_VECTOR(pending_text_vector, struct pending_text);
+AST_VECTOR(el_node_vector, struct el_node *);
 AST_VECTOR(eldb_vector, struct eldb);
 AST_VECTOR(el_node_info_vector, struct el_node_info);
 AST_VECTOR(el_node_stat_vector, struct el_node_stat);
 
 struct heartbeat_walk_closure {
 	struct el_node *node_lookup;
-	struct pending_heartbeat_vector *pend;
+	struct el_node_vector *pend;
 };
 
 struct text_walk_closure {
 	struct el_instance *instp;
 	struct el_node *node_lookup;
-	struct pending_text_vector *pend;
+	struct el_node_vector *pend;
 };
 
 struct el_instance *instances[EL_MAX_INSTANCES];
@@ -741,19 +723,20 @@ static void collect_nodes(const void *nodep, const VISIT which, void *closure)
  */
 static void collect_connected_nodes(const void *nodep, const VISIT which, void *closure)
 {
-	const struct el_node *node = *(const struct el_node **) nodep;
+	struct el_node *node = *(struct el_node **) nodep;
 	struct el_node_info_vector *entries = closure;
 
 	if ((which == leaf) || (which == postorder)) {
 		struct el_node_info entry = {
-			.nodenum = node->nodenum,
+			.node = node,
 		};
 
+		ao2_ref(node, +1);
 		ast_copy_string(entry.call, node->call, sizeof(entry.call));
-		ast_copy_string(entry.ip, node->ip, sizeof(entry.ip));
 		ast_copy_string(entry.name, node->name, sizeof(entry.name));
 		if (AST_VECTOR_APPEND(entries, entry)) {
 			ast_log(LOG_ERROR, "Unable to append connected node entry.\n");
+			ao2_cleanup(node);
 		}
 	}
 }
@@ -2187,23 +2170,18 @@ static void collect_info_node(const void *nodep, const VISIT which, void *closur
 	if ((which == leaf) || (which == postorder)) {
 		struct el_instance *instp = node->instp;
 		struct pending_info item = {
-			.instp = instp,
-			.generation = node->generation,
+			.node = node,
 			.pvt = (node->ready && node->pvt) ? node->pvt : NULL,
 		};
 
-		ast_copy_string(item.ip, node->ip, sizeof(item.ip));
-
-		item.sin.sin_family = AF_INET;
-		item.sin.sin_port = htons(instp->audio_port);
-		item.sin.sin_addr.s_addr = inet_addr(node->ip);
-
+		ao2_ref(node, +1);
 		if (item.pvt) {
 			ao2_ref(item.pvt, +1);
 		}
 		if (AST_VECTOR_APPEND(pending, item)) {
 			ast_log(LOG_ERROR, "Unable to append pending info item.\n");
 			ao2_cleanup(item.pvt);
+			ao2_cleanup(item.node);
 			return;
 		}
 		instp->tx_ctrl_packets++;
@@ -2230,11 +2208,18 @@ static void send_info_all(void)
 
 	for (i = 0; i < AST_VECTOR_SIZE(&pending); ++i) {
 		struct pending_info item = AST_VECTOR_GET(&pending, i);
-		struct el_instance *instp = item.instp;
+		struct el_node *node = item.node;
+		struct el_instance *instp = node->instp;
+		struct sockaddr_in sin = {
+			.sin_family = AF_INET,
+			.sin_port = htons(instp->audio_port),
+			.sin_addr.s_addr = inet_addr(node->ip),
+		};
 		struct ast_str *pkt = ast_str_create(EL_INIT_BUFFER);
 
 		if (!pkt) {
 			ao2_cleanup(item.pvt);
+			ao2_cleanup(node);
 			continue;
 		}
 
@@ -2251,8 +2236,9 @@ static void send_info_all(void)
 			ao2_cleanup(item.pvt);
 		}
 
-		el_send_if_current(item.ip, item.generation, item.instp->audio_sock, ast_str_buffer(pkt), ast_str_strlen(pkt), &item.sin);
+		el_send_if_current(node->ip, node->generation, instp->audio_sock, ast_str_buffer(pkt), ast_str_strlen(pkt), &sin);
 		ast_free(pkt);
+		ao2_cleanup(node);
 	}
 
 	AST_VECTOR_FREE(&pending);
@@ -2271,13 +2257,6 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 	struct heartbeat_walk_closure *cl = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		struct pending_heartbeat item = {
-			.instp = instp,
-			.generation = node->generation,
-		};
-
-		ast_copy_string(item.ip, node->ip, sizeof(item.ip));
-
 		if (node->heartbeat_countdown >= 0) {
 			node->heartbeat_countdown--;
 		}
@@ -2288,12 +2267,10 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 			ast_log(LOG_WARNING, "Countdown for Callsign %s, IP Address %s is negative.\n", cl->node_lookup->call, cl->node_lookup->ip);
 		}
 
-		item.sin.sin_family = AF_INET;
-		item.sin.sin_port = htons(instp->ctrl_port);
-		item.sin.sin_addr.s_addr = inet_addr(node->ip);
-
-		if (AST_VECTOR_APPEND(cl->pend, item)) {
+		ao2_ref(node, +1);
+		if (AST_VECTOR_APPEND(cl->pend, node)) {
 			ast_log(LOG_ERROR, "Unable to append pending heartbeat item.\n");
+			ao2_cleanup(node);
 			return;
 		}
 		instp->tx_ctrl_packets++;
@@ -2314,17 +2291,10 @@ static void collect_text(const void *nodep, const VISIT which, void *closure)
 
 	if ((which == leaf) || (which == postorder)) {
 		if (node->instp == cl->instp && strncmp(node->ip, cl->node_lookup->ip, sizeof(node->ip))) {
-			struct pending_text item;
-
-			item.generation = node->generation;
-			ast_copy_string(item.ip, node->ip, sizeof(item.ip));
-			memset(&item.sin, 0, sizeof(item.sin));
-			item.sin.sin_family = AF_INET;
-			item.sin.sin_port = htons(node->instp->audio_port);
-			item.sin.sin_addr.s_addr = inet_addr(node->ip);
-
-			if (AST_VECTOR_APPEND(cl->pend, item)) {
+			ao2_ref(node, +1);
+			if (AST_VECTOR_APPEND(cl->pend, node)) {
 				ast_log(LOG_ERROR, "Unable to append pending text item.\n");
+				ao2_cleanup(node);
 				return;
 			}
 			node->instp->tx_audio_packets++;
@@ -2335,21 +2305,18 @@ static void collect_text(const void *nodep, const VISIT which, void *closure)
 
 /*!
  * \brief Send text message to one node
- * \param node		Pointer to el_node struct.
+ * \param node		Pointer to el_node struct (caller must hold an AO2 reference).
  * \param message	Pointer to message to send.
  */
 static void send_text_one(struct el_node *node, const char *message)
 {
 	struct sockaddr_in sin;
 	char text[1024];
-	char ip[EL_IP_SIZE];
-	uint64_t generation;
-	int audio_sock;
 
 	ast_mutex_lock(&el_nodelist_lock);
-	audio_sock = node->instp->audio_sock;
-	generation = node->generation;
-	ast_copy_string(ip, node->ip, sizeof(ip));
+	node->instp->tx_audio_packets++;
+	node->tx_audio_packets++;
+	ast_mutex_unlock(&el_nodelist_lock);
 
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
@@ -2358,11 +2325,7 @@ static void send_text_one(struct el_node *node, const char *message)
 
 	snprintf(text, sizeof(text), "oNDATA%s>%s\r\n", node->instp->mycall, message);
 
-	node->instp->tx_audio_packets++;
-	node->tx_audio_packets++;
-	ast_mutex_unlock(&el_nodelist_lock);
-
-	el_send_if_current(ip, generation, audio_sock, text, strlen(text), &sin);
+	el_send_if_current(node->ip, node->generation, node->instp->audio_sock, text, strlen(text), &sin);
 }
 
 /*!
@@ -2479,7 +2442,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 	ptr = buf + 6;
 	if (!memcmp(buf, "oNDATA", 6) && *ptr != '\r' && (textptr = strchr(ptr, '>')) != NULL) {
 		if ((textptr - ptr) < EL_CALL_SIZE) {
-			struct pending_text_vector pending;
+			struct el_node_vector pending;
 			struct text_walk_closure cl = {
 				.instp = instp,
 				.node_lookup = node_lookup,
@@ -2493,10 +2456,16 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 				ast_mutex_unlock(&el_nodelist_lock);
 
 				for (idx = 0; idx < AST_VECTOR_SIZE(&pending); ++idx) {
-					struct pending_text item = AST_VECTOR_GET(&pending, idx);
+					struct el_node *node = AST_VECTOR_GET(&pending, idx);
+					struct sockaddr_in sin = {
+						.sin_family = AF_INET,
+						.sin_port = htons(instp->audio_port),
+						.sin_addr.s_addr = inet_addr(node->ip),
+					};
 
 					/* instp->audio_sock is relativley "fixed" so access out of a lock is "ok" */
-					el_send_if_current(item.ip, item.generation, instp->audio_sock, buf, buf_len, &item.sin);
+					el_send_if_current(node->ip, node->generation, instp->audio_sock, buf, buf_len, &sin);
+					ao2_cleanup(node);
 				}
 				AST_VECTOR_FREE(&pending);
 			}
@@ -3072,7 +3041,8 @@ static int el_do_show_nodes(int fd, int argc, const char *const *argv)
 	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
 		struct el_node_info entry = AST_VECTOR_GET(&entries, i);
 
-		ast_cli(fd, "%7i  %-10s %-15s   %-32s\n", entry.nodenum, entry.call, entry.ip, entry.name);
+		ast_cli(fd, "%7i  %-10s %-15s   %-32s\n", entry.node->nodenum, entry.call, entry.node->ip, entry.name);
+		ao2_cleanup(entry.node);
 	}
 	AST_VECTOR_FREE(&entries);
 	return RESULT_SUCCESS;
@@ -4224,7 +4194,7 @@ static void *el_reader(void *data)
 
 		if (heartbeat_timer <= 0) {
 			struct el_node node_lookup;
-			struct pending_heartbeat_vector pending;
+			struct el_node_vector pending;
 			struct heartbeat_walk_closure cl = {
 				.node_lookup = &node_lookup,
 				.pend = &pending,
@@ -4245,15 +4215,22 @@ static void *el_reader(void *data)
 				ast_mutex_unlock(&el_nodelist_lock);
 
 				for (idx = 0; idx < AST_VECTOR_SIZE(&pending); ++idx) {
-					struct pending_heartbeat item = AST_VECTOR_GET(&pending, idx);
+					struct el_node *node = AST_VECTOR_GET(&pending, idx);
+					struct el_instance *node_instp = node->instp;
+					struct sockaddr_in hb_sin = {
+						.sin_family = AF_INET,
+						.sin_port = htons(node_instp->ctrl_port),
+						.sin_addr.s_addr = inet_addr(node->ip),
+					};
 					unsigned char sdes_packet[256];
 					int sdes_length;
 
 					memset(sdes_packet, 0, sizeof(sdes_packet));
 					/* instp->ctrl_sock is relativley "fixed" so access out of a lock is "ok" */
 					sdes_length =
-						rtcp_make_sdes(sdes_packet, sizeof(sdes_packet), item.instp->mycall, item.instp->myname, item.instp->astnode);
-					el_send_if_current(item.ip, item.generation, item.instp->ctrl_sock, sdes_packet, sdes_length, &item.sin);
+						rtcp_make_sdes(sdes_packet, sizeof(sdes_packet), node_instp->mycall, node_instp->myname, node_instp->astnode);
+					el_send_if_current(node->ip, node->generation, node_instp->ctrl_sock, sdes_packet, sdes_length, &hb_sin);
+					ao2_cleanup(node);
 				}
 				AST_VECTOR_FREE(&pending);
 			}
