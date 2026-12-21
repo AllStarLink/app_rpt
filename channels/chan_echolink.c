@@ -1595,7 +1595,7 @@ static int el_hangup(struct ast_channel *chan)
 	/* send 20 bye packets to insure that they receive this disconnect */
 	for (i = 0; i < 20; i++) {
 		sendto(instp->ctrl_sock, bye, n, 0, (struct sockaddr *) &sin, sizeof(sin));
-		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
+		instp->tx_ctrl_packets++;
 	}
 
 	time(&now);
@@ -2188,7 +2188,7 @@ static void collect_info_node(const void *nodep, const VISIT which, void *closur
 			ao2_cleanup(item.node);
 			return;
 		}
-		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
+		instp->tx_ctrl_packets++;
 		node->tx_ctrl_packets++;
 	}
 }
@@ -2284,7 +2284,7 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 			ao2_cleanup(node);
 			return;
 		}
-		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
+		instp->tx_ctrl_packets++;
 		node->tx_ctrl_packets++;
 	}
 }
@@ -2308,7 +2308,7 @@ static void collect_text(const void *nodep, const VISIT which, void *closure)
 				ao2_cleanup(node);
 				return;
 			}
-			__atomic_fetch_add(&node->instp->tx_audio_packets, 1, __ATOMIC_RELAXED);
+			node->instp->tx_audio_packets++;
 			node->tx_audio_packets++;
 		}
 	}
@@ -2535,7 +2535,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 
 	cmd = strtok_r(buf, delim, &saveptr);
 	if (!cmd) {
-		__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+		instp->rx_bad_packets++;
 		return;
 	}
 
@@ -2548,7 +2548,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 
 	if (conn == 0 || strcmp(cmd, "o.dconip") == 0) {
 		if (!arg1) {
-			__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+			instp->rx_bad_packets++;
 			return;
 		}
 
@@ -2579,7 +2579,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 		return;
 	}
 
-	__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+	instp->rx_bad_packets++;
 }
 
 /*!
@@ -2725,7 +2725,7 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 		sin.sin_addr.s_addr = inet_addr(p->ip);
 		sendto(instp->ctrl_sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &sin, sizeof(sin));
 
-		__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
+		instp->tx_ctrl_packets++;
 	}
 
 	/* Asterisk to Echolink */
@@ -2779,7 +2779,7 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 
 			audio_pkt = target_p->audio;
 			audio_sock = target_instp->audio_sock;
-			__atomic_fetch_add(&target_instp->tx_audio_packets, 1, __ATOMIC_RELAXED);
+			target_instp->tx_audio_packets++;
 			node->tx_audio_packets++;
 			send_audio = 1;
 		}
@@ -4172,7 +4172,7 @@ static void *el_reader(void *data)
 				memset(sdes_packet, 0, sizeof(sdes_packet));
 				sdes_length = rtcp_make_el_sdes(sdes_packet, sizeof(sdes_packet), aprscall, aprsstr);
 				sendto(instp->ctrl_sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &sin_aprs, sizeof(sin_aprs));
-				__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
+				instp->tx_ctrl_packets++;
 
 			} else { /* we were unable to resolve the APRS host name - attempt to resolve it now */
 				struct hostent *ahp;
@@ -4267,7 +4267,7 @@ static void *el_reader(void *data)
 					/* send 20 bye packets to insure that they receive this disconnect */
 					for (i = 0; i < 20; i++) {
 						sendto(instp->ctrl_sock, bye, bye_length, 0, (struct sockaddr *) &sin, sizeof(sin));
-						__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
+						instp->tx_ctrl_packets++;
 					}
 
 					ast_verb(4, "Callsign %s RTCP timeout, removing connection.\n", node_lookup.call);
@@ -4298,7 +4298,7 @@ static void *el_reader(void *data)
 			struct el_node node_lookup;
 
 			fds[0].revents = 0;
-			__atomic_fetch_add(&instp->rx_ctrl_packets, 1, __ATOMIC_RELAXED);
+			instp->rx_ctrl_packets++;
 			fromlen = sizeof(struct sockaddr_in);
 			recvlen = recvfrom(instp->ctrl_sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *) &sin, &fromlen);
 			ast_copy_string(node_lookup.ip, ast_inet_ntoa(sin.sin_addr), EL_IP_SIZE);
@@ -4431,7 +4431,7 @@ static void *el_reader(void *data)
 										sin1.sin_port = htons(instp->ctrl_port);
 										for (i = 0; i < 20; i++) {
 											sendto(instp->ctrl_sock, bye, j, 0, (struct sockaddr *) &sin1, sizeof(sin1));
-											__atomic_fetch_add(&instp->tx_ctrl_packets, 1, __ATOMIC_RELAXED);
+											instp->tx_ctrl_packets++;
 										}
 										instp->pending[x].fromip[0] = 0;
 									}
@@ -4475,7 +4475,7 @@ static void *el_reader(void *data)
 							ast_mutex_unlock(&el_nodelist_lock);
 						}
 					} else {
-						__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+						instp->rx_bad_packets++;
 					}
 				} else {
 					if (is_rtcp_bye((unsigned char *) buf, recvlen)) {
@@ -4483,7 +4483,7 @@ static void *el_reader(void *data)
 							ast_verb(4, "Disconnect from IP address %s, Callsign %s.\n", node_lookup.ip, node_lookup.call);
 						}
 					} else {
-						__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+						instp->rx_bad_packets++;
 					}
 				}
 			}
@@ -4495,7 +4495,7 @@ static void *el_reader(void *data)
 			struct el_node node_lookup;
 
 			fds[1].revents = 0;
-			__atomic_fetch_add(&instp->rx_audio_packets, 1, __ATOMIC_RELAXED);
+			instp->rx_audio_packets++;
 			current_packet_time = ast_tvnow();
 			fromlen = sizeof(struct sockaddr_in);
 			recvlen = recvfrom(instp->audio_sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *) &sin, &fromlen);
@@ -4657,10 +4657,10 @@ static void *el_reader(void *data)
 								}
 
 							} else {
-								__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+								instp->rx_bad_packets++;
 							}
 						} else {
-							__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+							instp->rx_bad_packets++;
 						}
 
 						if (chan) {
@@ -4671,7 +4671,7 @@ static void *el_reader(void *data)
 						ao2_ref(node, -1);
 					} else {
 						ast_mutex_unlock(&el_nodelist_lock);
-						__atomic_fetch_add(&instp->rx_bad_packets, 1, __ATOMIC_RELAXED);
+						instp->rx_bad_packets++;
 					}
 				}
 			}
