@@ -1009,7 +1009,7 @@ static int TLB_hangup(struct ast_channel *ast)
 			instp->TLB_node_test.port = p->port;
 			/* Only delete the tree entry if it belongs to this channel,
 			 * so a rejected duplicate cannot tear down an existing call. */
-			found = (struct TLB_node **) tfind(&instp->TLB_node_test, &TLB_node_list, compare_ip);
+			found = (struct TLB_node **) tfind(&instp->TLB_node_test, &instp->TLB_node_list, compare_ip);
 			if (found && *found && (*found)->p == p) {
 				find_delete(instp, &instp->TLB_node_test, NULL);
 			}
@@ -2200,7 +2200,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 		 * the existing node). */
 	}
 
-	found_node = tsearch(TLB_node_key, &TLB_node_list, compare_ip);
+	found_node = tsearch(TLB_node_key, &instp->TLB_node_list, compare_ip);
 	if (!found_node || *found_node != TLB_node_key) {
 		ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
 			TLB_node_key->port & 0xffff);
