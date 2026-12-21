@@ -366,6 +366,7 @@ struct el_node {
 	struct el_instance *instp;
 	struct el_pvt *pvt;
 	int ready; /* Fully initialized and available for packet processing; protected by el_nodelist_lock. */
+	uint64_t generation; /* Unique per connection lifetime, never 0; set on insertion, protected by el_nodelist_lock. */
 	struct timeval last_packet_time;
 	uint32_t rx_audio_packets;
 	uint32_t tx_audio_packets;
@@ -521,17 +522,23 @@ struct unkey_walk_closure {
 
 struct pending_info {
 	struct sockaddr_in sin;
+	char ip[EL_IP_SIZE];
+	uint64_t generation;
 	struct el_instance *instp;
 	struct el_pvt *pvt; /* AO2 reference owned while queued */
 };
 
 struct pending_heartbeat {
 	struct sockaddr_in sin;
+	char ip[EL_IP_SIZE];
+	uint64_t generation;
 	struct el_instance *instp;
 };
 
 struct pending_text {
 	struct sockaddr_in sin;
+	char ip[EL_IP_SIZE];
+	uint64_t generation;
 };
 
 struct el_node_info {
@@ -552,6 +559,14 @@ struct el_node_stat {
 
 AST_MUTEX_DEFINE_STATIC(el_db_lock);
 AST_MUTEX_DEFINE_STATIC(el_nodelist_lock);
+/*!
+ * \brief Serializes connection-dependent sends against node removal.
+ * Lock order: el_tx_lock -> el_nodelist_lock.  Never acquire any other lock
+ * (instp->lock, p->lock, a channel lock) while holding el_tx_lock.
+ */
+AST_MUTEX_DEFINE_STATIC(el_tx_lock);
+/*! \brief Last assigned connection generation; protected by el_nodelist_lock. */
+static uint64_t el_last_generation;
 
 AST_VECTOR(pending_vector, struct pending_ctrl);
 AST_VECTOR(pending_info_vector, struct pending_info);
@@ -2114,6 +2129,51 @@ static void lookup_node_callsign(const void *nodep, const VISIT which, void *clo
 }
 
 /*!
+ * \brief Check whether the connection identified by ip/generation is still current.
+ * \note Caller must hold el_nodelist_lock.
+ * \retval 1 if the node at ip is still the same connection lifetime.
+ */
+static int el_node_is_current(const char *ip, uint64_t generation)
+{
+	struct el_node key;
+	struct el_node **found_key;
+
+	if (!generation) {
+		return 0;
+	}
+	memset(&key, 0, sizeof(key));
+	ast_copy_string(key.ip, ip, sizeof(key.ip));
+	found_key = (struct el_node **) tfind(&key, &el_node_list, compare_ip);
+	return found_key && (*found_key)->generation == generation;
+}
+
+/*!
+ * \brief Send a datagram only if the target connection is still current.
+ * Validation and sendto() happen under el_tx_lock, and find_delete() takes
+ * el_tx_lock before removing a node, so no send for a connection can start
+ * after its removal has been committed.
+ * \note Caller must not hold el_tx_lock, el_nodelist_lock, instp->lock or p->lock.
+ * \retval 1 if sent, 0 if dropped as stale.
+ */
+static int el_send_if_current(const char *ip, uint64_t generation, int sock, const void *buf, size_t len, const struct sockaddr_in *sin)
+{
+	int current;
+
+	ast_mutex_lock(&el_tx_lock);
+	ast_mutex_lock(&el_nodelist_lock);
+	current = el_node_is_current(ip, generation);
+	ast_mutex_unlock(&el_nodelist_lock);
+	if (current) {
+		sendto(sock, buf, len, 0, (const struct sockaddr *) sin, sizeof(*sin));
+	} else {
+		ast_debug(5, "Dropped stale packet for IP Address %s, generation %llu.\n", ip, (unsigned long long) generation);
+	}
+	ast_mutex_unlock(&el_tx_lock);
+
+	return current;
+}
+
+/*!
  * \brief Collect target info for sending connection information to connected nodes.
  * \param nodep		Pointer to el_node struct.
  * \param which		Enum for VISIT used by twalk.
@@ -2128,8 +2188,11 @@ static void collect_info_node(const void *nodep, const VISIT which, void *closur
 		struct el_instance *instp = node->instp;
 		struct pending_info item = {
 			.instp = instp,
+			.generation = node->generation,
 			.pvt = (node->ready && node->pvt) ? node->pvt : NULL,
 		};
+
+		ast_copy_string(item.ip, node->ip, sizeof(item.ip));
 
 		item.sin.sin_family = AF_INET;
 		item.sin.sin_port = htons(instp->audio_port);
@@ -2188,7 +2251,7 @@ static void send_info_all(void)
 			ao2_ref(item.pvt, -1);
 		}
 
-		sendto(item.instp->audio_sock, ast_str_buffer(pkt), ast_str_strlen(pkt), 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+		el_send_if_current(item.ip, item.generation, item.instp->audio_sock, ast_str_buffer(pkt), ast_str_strlen(pkt), &item.sin);
 		ast_free(pkt);
 	}
 
@@ -2210,7 +2273,10 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 	if ((which == leaf) || (which == postorder)) {
 		struct pending_heartbeat item = {
 			.instp = instp,
+			.generation = node->generation,
 		};
+
+		ast_copy_string(item.ip, node->ip, sizeof(item.ip));
 
 		if (node->heartbeat_countdown >= 0) {
 			node->heartbeat_countdown--;
@@ -2250,6 +2316,8 @@ static void collect_text(const void *nodep, const VISIT which, void *closure)
 		if (node->instp == cl->instp && strncmp(node->ip, cl->node_lookup->ip, sizeof(node->ip))) {
 			struct pending_text item;
 
+			item.generation = node->generation;
+			ast_copy_string(item.ip, node->ip, sizeof(item.ip));
 			memset(&item.sin, 0, sizeof(item.sin));
 			item.sin.sin_family = AF_INET;
 			item.sin.sin_port = htons(node->instp->audio_port);
@@ -2274,10 +2342,14 @@ static void send_text_one(struct el_node *node, const char *message)
 {
 	struct sockaddr_in sin;
 	char text[1024];
+	char ip[EL_IP_SIZE];
+	uint64_t generation;
 	int audio_sock;
 
 	ast_mutex_lock(&el_nodelist_lock);
 	audio_sock = node->instp->audio_sock;
+	generation = node->generation;
+	ast_copy_string(ip, node->ip, sizeof(ip));
 
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
@@ -2290,7 +2362,7 @@ static void send_text_one(struct el_node *node, const char *message)
 	node->tx_audio_packets++;
 	ast_mutex_unlock(&el_nodelist_lock);
 
-	sendto(audio_sock, text, strlen(text), 0, (struct sockaddr *) &sin, sizeof(sin));
+	el_send_if_current(ip, generation, audio_sock, text, strlen(text), &sin);
 }
 
 /*!
@@ -2318,6 +2390,9 @@ static int find_delete(const struct el_node *key, struct el_instance *instp)
 	int found = 0;
 	struct el_node **found_key;
 
+	/* Taking el_tx_lock first waits out any in-flight send to this node and
+	 * guarantees no new send for it can pass validation after removal. */
+	ast_mutex_lock(&el_tx_lock);
 	ast_mutex_lock(&el_nodelist_lock);
 	found_key = (struct el_node **) tfind(key, &el_node_list, compare_ip);
 	if (found_key) {
@@ -2325,8 +2400,10 @@ static int find_delete(const struct el_node *key, struct el_instance *instp)
 		struct el_pvt *p = node->pvt;
 
 		ao2_ref(node, +1);
+		node->ready = 0;
 		tdelete(node, &el_node_list, compare_ip);
 		ast_mutex_unlock(&el_nodelist_lock);
+		ast_mutex_unlock(&el_tx_lock);
 		if (instp) {
 			ast_mutex_lock(&instp->lock);
 			if (instp->current_talker == node) {
@@ -2365,6 +2442,7 @@ static int find_delete(const struct el_node *key, struct el_instance *instp)
 		ao2_ref(node, -2); /* one for internal +1 and one to free */
 	} else {
 		ast_mutex_unlock(&el_nodelist_lock);
+		ast_mutex_unlock(&el_tx_lock);
 	}
 
 	return found;
@@ -2418,7 +2496,7 @@ static void process_cmd(char *buf, int buf_len, const char *fromip, struct el_in
 					struct pending_text item = AST_VECTOR_GET(&pending, idx);
 
 					/* instp->audio_sock is relativley "fixed" so access out of a lock is "ok" */
-					sendto(instp->audio_sock, buf, buf_len, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+					el_send_if_current(item.ip, item.generation, instp->audio_sock, buf, buf_len, &item.sin);
 				}
 				AST_VECTOR_FREE(&pending);
 			}
@@ -2692,9 +2770,14 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 		int send_audio = 0;
 
 		ast_copy_string(node_lookup.ip, p->ip, sizeof(node_lookup.ip));
+		/* Hold el_tx_lock across lookup and sendto() so find_delete() cannot remove
+		 * this connection between validation and transmission. */
+		ast_mutex_lock(&el_tx_lock);
 		ast_mutex_lock(&el_nodelist_lock);
 		found_key = (struct el_node **) tfind(&node_lookup, &el_node_list, compare_ip);
-		if (found_key && (*found_key)->pvt) {
+		/* Require the node to belong to this channel: a reconnect from the same IP
+		 * creates a new node/pvt that must never receive this channel's audio. */
+		if (found_key && (*found_key)->ready && (*found_key)->pvt == p) {
 			struct el_node *node = *found_key;
 			struct el_instance *target_instp = node->instp;
 			struct el_pvt *target_p = node->pvt;
@@ -2725,6 +2808,7 @@ static int el_xwrite(struct ast_channel *chan, struct ast_frame *frame)
 		if (send_audio) {
 			sendto(audio_sock, (char *) &audio_pkt, sizeof(audio_pkt), 0, (struct sockaddr *) &audio_sin, sizeof(audio_sin));
 		}
+		ast_mutex_unlock(&el_tx_lock);
 		p->txindex = 0;
 	}
 
@@ -3852,7 +3936,11 @@ static int do_new_call(struct el_instance *instp, struct el_pvt *p, const char *
 	ast_mutex_lock(&el_nodelist_lock);
 	found_node = tsearch(el_node_key, &el_node_list, compare_ip);
 	if (found_node && (*found_node == el_node_key)) {
-		/* Successfully inserted new node. */
+		/* Successfully inserted new node; give this connection lifetime a unique generation. */
+		if (++el_last_generation == 0) {
+			++el_last_generation;
+		}
+		el_node_key->generation = el_last_generation;
 		ast_debug(1, "New Call - Callsign %s, IP Address %s, Node %i, Name %s.\n", el_node_key->call, el_node_key->ip,
 			el_node_key->nodenum, el_node_key->name);
 
@@ -4167,7 +4255,7 @@ static void *el_reader(void *data)
 					/* instp->ctrl_sock is relativley "fixed" so access out of a lock is "ok" */
 					sdes_length =
 						rtcp_make_sdes(sdes_packet, sizeof(sdes_packet), item.instp->mycall, item.instp->myname, item.instp->astnode);
-					sendto(item.instp->ctrl_sock, sdes_packet, sdes_length, 0, (struct sockaddr *) &item.sin, sizeof(item.sin));
+					el_send_if_current(item.ip, item.generation, item.instp->ctrl_sock, sdes_packet, sdes_length, &item.sin);
 				}
 				AST_VECTOR_FREE(&pending);
 			}
