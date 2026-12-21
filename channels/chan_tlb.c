@@ -995,16 +995,17 @@ static int TLB_hangup(struct ast_channel *ast)
 	unsigned char bye[50];
 	struct sockaddr_in sin;
 
+	ast_debug(1, "Hanging up (%s)\n", ast_channel_name(ast));
+	if (!p) {
+		ast_log(LOG_WARNING, "Asked to hangup channel not connected\n");
+		return 0;
+	}
+
 	if (!instp->confmode) {
-		int no_ip;
-
-		ast_debug(1, "Sent bye to IP address %s\n", p->ip);
-
-		ast_mutex_lock(&instp->lock);
-		no_ip = ast_strlen_zero(p->ip);
-		if (!no_ip) {
+		if (!ast_strlen_zero(p->ip)) {
 			struct TLB_node **found;
 
+			ast_mutex_lock(&instp->lock);
 			ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
 			instp->TLB_node_test.port = p->port;
 			/* Only delete the tree entry if it belongs to this channel,
@@ -1013,12 +1014,7 @@ static int TLB_hangup(struct ast_channel *ast)
 			if (found && *found && (*found)->p == p) {
 				find_delete(instp, &instp->TLB_node_test, NULL);
 			}
-		}
-		p->owner = NULL;
-		p->hangup = 0;
-		ast_mutex_unlock(&instp->lock);
-
-		if (!no_ip) {
+			ast_mutex_unlock(&instp->lock);
 			n = rtcp_make_bye(bye, sizeof(bye), "disconnected");
 			sin.sin_family = AF_INET;
 			sin.sin_addr.s_addr = inet_addr(p->ip);
@@ -1026,15 +1022,13 @@ static int TLB_hangup(struct ast_channel *ast)
 			for (i = 0; i < 20; i++) {
 				sendto(instp->ctrl_sock, bye, n, 0, (struct sockaddr *) &sin, sizeof(sin));
 			}
+			ast_debug(1, "Sent bye to IP address %s\n", p->ip);
 		}
 	}
-	ast_debug(1, "Hanging up (%s)\n", ast_channel_name(ast));
-	if (!ast_channel_tech_pvt(ast)) {
-		ast_log(LOG_WARNING, "Asked to hangup channel not connected\n");
-		return 0;
-	}
+
 	ast_mutex_lock(&p->lock);
 	p->owner = NULL;
+	p->hangup = 0;
 	ast_mutex_unlock(&p->lock);
 	TLB_destroy(p);
 	ast_channel_tech_pvt_set(ast, NULL);
