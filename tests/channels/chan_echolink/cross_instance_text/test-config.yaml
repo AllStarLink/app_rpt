@@ -1,0 +1,19 @@
+testinfo:
+    summary: 'Verify text broadcast isolation across EchoLink instances'
+    description: |
+        Configure two EchoLink instances (el0 and el1) with peers connected to
+        each. Send a text message on el1 so el1 has a previous text message,
+        then send a text message on el0. Verify that the second peer on el0
+        receives el0's message and that the peer on el1 receives neither el0's
+        message nor a replay of el1's previous message.
+
+properties:
+    dependencies:
+        - python: 'twisted'
+        - asterisk: 'chan_echolink'
+        - asterisk: 'codec_gsm'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_timing_timerfd'
+    tags:
+        - echolink
+        - channels

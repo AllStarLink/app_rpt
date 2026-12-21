@@ -1,3 +1,6 @@
 # Enter tests here in the order they should be considered for execution:
 tests:
     - test: 'inbound_and_outbound'
+    - test: 'cross_instance_text'
+    - test: 'reconnect_stale_send'
+    - test: 'cli_lock_contention'

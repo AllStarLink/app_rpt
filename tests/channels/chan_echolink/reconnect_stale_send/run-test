@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+
+import logging
+import socket
+import socketserver
+import struct
+import sys
+import threading
+import time
+
+from twisted.internet import reactor
+
+sys.path.append("lib/python")
+
+from asterisk.test_case import TestCase
+
+LOGGER = logging.getLogger(__name__)
+
+ASTERISK_IP = "127.0.0.1"
+AUDIO_PORT = 19998
+CONTROL_PORT = AUDIO_PORT + 1
+DIRECTORY_PORT = 5200
+TEXT_PREFIX = b"oNDATA"
+
+
+def make_sdes(callsign, name):
+    item = (callsign + " " + name).encode("ascii")
+    entries = bytes((2, len(item))) + item + b"\x00\x00"
+    sdes_length = 8 + len(entries)
+    padding = (-sdes_length) % 4
+    header = 0xE1 if padding else 0xC1
+    sdes = bytes((header, 202)) + struct.pack("!H", (sdes_length + padding) // 4 - 1)
+    sdes += b"\x00\x00\x00\x00" + entries
+    if padding:
+        sdes += bytes(padding)
+        sdes = sdes[:-1] + bytes((padding,))
+    return b"\xC0\xC9\x00\x01\x00\x00\x00\x00" + sdes
+
+
+def make_bye(reason="bye"):
+    body = b"\x00\x00\x00\x00"
+    reason = reason.encode("ascii")
+    if reason:
+        body += bytes((len(reason),)) + reason
+    padding = (-(4 + len(body))) % 4
+    if padding:
+        body += bytes(padding - 1) + bytes((padding,))
+    header = (3 << 6) | (0x20 if padding else 0) | 1
+    rtcp = bytes((header, 203)) + struct.pack("!H", (4 + len(body)) // 4 - 1) + body
+    return b"\xC0\xC9\x00\x01\x00\x00\x00\x00" + rtcp
+
+
+class DirectoryRequestHandler(socketserver.BaseRequestHandler):
+    entries = (
+        b"PEER1\nPeer One [ON 00:00]\n123001\n127.0.0.2\n"
+        b"PEER2\nPeer Two [ON 00:00]\n123002\n127.0.0.3\n"
+    )
+
+    def handle(self):
+        request = self.request.recv(1024)
+        if request.startswith(b"F"):
+            self.request.sendall(b"@@@\n8\n" + self.entries + b"+++\n")
+            self.server.directory_sent.set()
+        else:
+            self.request.sendall(b"OK")
+
+
+class DirectoryServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__((ASTERISK_IP, DIRECTORY_PORT), DirectoryRequestHandler)
+        self.directory_sent = threading.Event()
+        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.shutdown()
+        self.server_close()
+        self.thread.join(timeout=2)
+
+
+class EchoLinkPeer:
+    def __init__(self, address, callsign, name):
+        self.address = address
+        self.callsign = callsign
+        self.name = name
+        self.audio = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.audio.bind((address, AUDIO_PORT))
+        self.control.bind((address, CONTROL_PORT))
+
+    def send_connect_request(self):
+        self.control.sendto(make_sdes(self.callsign, self.name), (ASTERISK_IP, CONTROL_PORT))
+
+    def send_bye(self):
+        packet = make_bye()
+        for _ in range(3):
+            self.control.sendto(packet, (ASTERISK_IP, CONTROL_PORT))
+
+    def send_text(self, message):
+        packet = TEXT_PREFIX + self.callsign.encode("ascii") + b">" + message + b"\r\n"
+        self.audio.sendto(packet, (ASTERISK_IP, AUDIO_PORT))
+
+    def receive_audio_text(self, expected, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.audio.settimeout(max(0.01, deadline - time.monotonic()))
+            packet, _ = self.audio.recvfrom(2048)
+            if expected in packet:
+                return packet
+        raise AssertionError("%s did not receive expected text: %r" % (self.callsign, expected))
+
+    def drain(self):
+        for sock in (self.control, self.audio):
+            sock.settimeout(0.02)
+            while True:
+                try:
+                    sock.recvfrom(4096)
+                except socket.timeout:
+                    break
+
+    def close(self):
+        self.audio.close()
+        self.control.close()
+
+
+class EchoLinkReconnectStaleSendTest(TestCase):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+        self.event_condition = threading.Condition()
+        self.up_count = 0
+        self.passed = False
+        self.create_asterisk()
+
+    def ami_connect(self, ami):
+        ami.registerEvent("Newstate", self.on_newstate)
+        threading.Thread(target=self.run_scenario, daemon=True).start()
+
+    def on_newstate(self, ami, event):
+        if (event.get("channelstatedesc") == "Up"
+                and event.get("channel", "").startswith("echolink/")):
+            with self.event_condition:
+                self.up_count += 1
+                self.event_condition.notify_all()
+
+    def wait_for_up_count(self, expected, timeout=10):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while self.up_count < expected:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(
+                        "Timed out waiting for %d Up events (got %d)"
+                        % (expected, self.up_count)
+                    )
+                self.event_condition.wait(remaining)
+
+    def run_scenario(self):
+        peer1 = EchoLinkPeer("127.0.0.2", "PEER1", "Peer One")
+        peer2 = EchoLinkPeer("127.0.0.3", "PEER2", "Peer Two")
+        stop_sender = threading.Event()
+        sender_thread = None
+        try:
+            if not self.directory.directory_sent.wait(10):
+                raise AssertionError("Asterisk did not download the EchoLink directory")
+
+            peer1.send_connect_request()
+            peer2.send_connect_request()
+            self.wait_for_up_count(2)
+
+            # Send text from PEER1 continuously while PEER2 churns connections.
+            def blast_text():
+                seq = 0
+                while not stop_sender.is_set():
+                    peer1.send_text(b"CYCLE_%d" % seq)
+                    seq += 1
+                    time.sleep(0.02)
+
+            sender_thread = threading.Thread(target=blast_text, daemon=True)
+            sender_thread.start()
+
+            expected_ups = 2
+            for _ in range(5):
+                peer2.send_bye()
+                time.sleep(0.1)
+                peer2.drain()
+                peer2.send_connect_request()
+                expected_ups += 1
+                self.wait_for_up_count(expected_ups, timeout=5)
+                peer2.drain()
+
+            stop_sender.set()
+            sender_thread.join(timeout=2)
+            time.sleep(0.2)
+            peer2.drain()
+
+            # Verify a fresh post-churn text message is delivered cleanly.
+            peer1.send_text(b"FINAL_OK")
+            peer2.receive_audio_text(b"FINAL_OK")
+
+            # Verify reverse direction as well.
+            peer2.send_text(b"REPLY_OK")
+            peer1.receive_audio_text(b"REPLY_OK")
+
+            self.passed = True
+        except Exception:
+            LOGGER.exception("Reconnect stale send test failed")
+            self.passed = False
+        finally:
+            stop_sender.set()
+            if sender_thread:
+                sender_thread.join(timeout=2)
+            for peer in (peer1, peer2):
+                try:
+                    peer.send_bye()
+                except OSError:
+                    pass
+                peer.close()
+            reactor.callFromThread(self.stop_reactor)
+
+    def run(self):
+        super().run()
+        self.create_ami_factory()
+
+
+def main():
+    directory = DirectoryServer()
+    directory.start()
+    test = EchoLinkReconnectStaleSendTest(directory)
+    try:
+        reactor.run()
+    finally:
+        directory.stop()
+    return 0 if test.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
