@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 
 import logging
-import socket
-import socketserver
-import struct
+import os
 import sys
 import threading
 import time
@@ -11,139 +9,22 @@ import time
 from twisted.internet import reactor
 
 sys.path.append("lib/python")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from asterisk.test_case import TestCase
+from echolink_test_common import AUDIO_PORT, CONTROL_PORT, DirectoryServer, EchoLinkPeer
 
 LOGGER = logging.getLogger(__name__)
 
-ASTERISK_IP = "127.0.0.1"
-EL0_AUDIO_PORT = 19998
-EL0_CTRL_PORT = EL0_AUDIO_PORT + 1
+EL0_AUDIO_PORT = AUDIO_PORT
+EL0_CTRL_PORT = CONTROL_PORT
 EL1_AUDIO_PORT = 20000
 EL1_CTRL_PORT = EL1_AUDIO_PORT + 1
-DIRECTORY_PORT = 5200
-TEXT_PREFIX = b"oNDATA"
-
-
-def make_sdes(callsign, name):
-    item = (callsign + " " + name).encode("ascii")
-    entries = bytes((2, len(item))) + item + b"\x00\x00"
-    sdes_length = 8 + len(entries)
-    padding = (-sdes_length) % 4
-    header = 0xE1 if padding else 0xC1
-    sdes = bytes((header, 202)) + struct.pack("!H", (sdes_length + padding) // 4 - 1)
-    sdes += b"\x00\x00\x00\x00" + entries
-    if padding:
-        sdes += bytes(padding)
-        sdes = sdes[:-1] + bytes((padding,))
-    return b"\xC0\xC9\x00\x01\x00\x00\x00\x00" + sdes
-
-
-def make_bye(reason="bye"):
-    body = b"\x00\x00\x00\x00"
-    reason = reason.encode("ascii")
-    if reason:
-        body += bytes((len(reason),)) + reason
-    padding = (-(4 + len(body))) % 4
-    if padding:
-        body += bytes(padding - 1) + bytes((padding,))
-    header = (3 << 6) | (0x20 if padding else 0) | 1
-    rtcp = bytes((header, 203)) + struct.pack("!H", (4 + len(body)) // 4 - 1) + body
-    return b"\xC0\xC9\x00\x01\x00\x00\x00\x00" + rtcp
-
-
-class DirectoryRequestHandler(socketserver.BaseRequestHandler):
-    entries = (
-        b"PEER1\nPeer One [ON 00:00]\n123001\n127.0.0.2\n"
-        b"PEER2\nPeer Two [ON 00:00]\n123002\n127.0.0.3\n"
-        b"PEER3\nPeer Three [ON 00:00]\n123003\n127.0.0.4\n"
-    )
-
-    def handle(self):
-        request = self.request.recv(1024)
-        if request.startswith(b"F"):
-            self.request.sendall(b"@@@\n12\n" + self.entries + b"+++\n")
-            self.server.directory_sent.set()
-        else:
-            self.request.sendall(b"OK")
-
-
-class DirectoryServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
-
-    def __init__(self):
-        super().__init__((ASTERISK_IP, DIRECTORY_PORT), DirectoryRequestHandler)
-        self.directory_sent = threading.Event()
-        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
-
-    def start(self):
-        self.thread.start()
-
-    def stop(self):
-        self.shutdown()
-        self.server_close()
-        self.thread.join(timeout=2)
-
-
-class EchoLinkPeer:
-    def __init__(self, address, callsign, name, audio_port, ctrl_port):
-        self.address = address
-        self.callsign = callsign
-        self.name = name
-        self.audio_port = audio_port
-        self.ctrl_port = ctrl_port
-        self.audio = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.audio.bind((address, audio_port))
-        self.control.bind((address, ctrl_port))
-
-    def send_connect_request(self):
-        self.control.sendto(make_sdes(self.callsign, self.name), (ASTERISK_IP, self.ctrl_port))
-
-    def send_bye(self):
-        packet = make_bye()
-        for _ in range(3):
-            self.control.sendto(packet, (ASTERISK_IP, self.ctrl_port))
-
-    def send_text(self, message):
-        packet = TEXT_PREFIX + self.callsign.encode("ascii") + b">" + message + b"\r\n"
-        self.audio.sendto(packet, (ASTERISK_IP, self.audio_port))
-
-    def receive_audio_text(self, expected, timeout=5):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.audio.settimeout(max(0.01, deadline - time.monotonic()))
-            packet, _ = self.audio.recvfrom(2048)
-            if expected in packet:
-                return packet
-        raise AssertionError("%s did not receive expected text: %r" % (self.callsign, expected))
-
-    def assert_no_audio_packet(self, timeout=0.5):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.audio.settimeout(max(0.01, deadline - time.monotonic()))
-            try:
-                packet, _ = self.audio.recvfrom(2048)
-            except socket.timeout:
-                return
-            raise AssertionError(
-                "%s unexpectedly received cross-instance audio/text packet (%d bytes): %r"
-                % (self.callsign, len(packet), packet)
-            )
-
-    def drain(self):
-        for sock in (self.control, self.audio):
-            sock.settimeout(0.05)
-            while True:
-                try:
-                    sock.recvfrom(4096)
-                except socket.timeout:
-                    break
-
-    def close(self):
-        self.audio.close()
-        self.control.close()
+DIRECTORY_ENTRIES = (
+    b"PEER1\nPeer One [ON 00:00]\n123001\n127.0.0.2\n"
+    b"PEER2\nPeer Two [ON 00:00]\n123002\n127.0.0.3\n"
+    b"PEER3\nPeer Three [ON 00:00]\n123003\n127.0.0.4\n"
+)
 
 
 class EchoLinkCrossInstanceTextTest(TestCase):
@@ -231,7 +112,7 @@ class EchoLinkCrossInstanceTextTest(TestCase):
 
 
 def main():
-    directory = DirectoryServer()
+    directory = DirectoryServer(entries=DIRECTORY_ENTRIES)
     directory.start()
     test = EchoLinkCrossInstanceTextTest(directory)
     try:

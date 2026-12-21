@@ -2,7 +2,6 @@
 
 import logging
 import os
-import socketserver
 import subprocess
 import sys
 import threading
@@ -11,13 +10,13 @@ import time
 from twisted.internet import reactor
 
 sys.path.append("lib/python")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from asterisk.test_case import TestCase
+from echolink_test_common import DirectoryServer
 
 LOGGER = logging.getLogger(__name__)
 
-ASTERISK_IP = "127.0.0.1"
-DIRECTORY_PORT = 5200
 NUM_ENTRIES = 15000
 
 
@@ -32,35 +31,6 @@ def build_directory_payload(count):
     body = "".join(lines).encode("ascii")
     header = f"@@@\n{count * 4}\n".encode("ascii")
     return header + body + b"+++\n"
-
-
-class DirectoryRequestHandler(socketserver.BaseRequestHandler):
-    def handle(self):
-        request = self.request.recv(1024)
-        if request.startswith(b"F"):
-            self.request.sendall(self.server.payload)
-            self.server.directory_sent.set()
-        else:
-            self.request.sendall(b"OK")
-
-
-class DirectoryServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
-
-    def __init__(self, payload):
-        super().__init__((ASTERISK_IP, DIRECTORY_PORT), DirectoryRequestHandler)
-        self.payload = payload
-        self.directory_sent = threading.Event()
-        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
-
-    def start(self):
-        self.thread.start()
-
-    def stop(self):
-        self.shutdown()
-        self.server_close()
-        self.thread.join(timeout=2)
 
 
 class EchoLinkCliLockContentionTest(TestCase):
