@@ -2263,7 +2263,10 @@ static void collect_heartbeat(const void *nodep, const VISIT which, void *closur
 	if ((which == leaf) || (which == postorder)) {
 		struct pending_heartbeat item = {
 			.instp = instp,
+			.generation = node->generation,
 		};
+
+		ast_copy_string(item.ip, node->ip, sizeof(item.ip));
 
 		if (node->heartbeat_countdown >= 0) {
 			node->heartbeat_countdown--;
