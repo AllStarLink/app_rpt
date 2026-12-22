@@ -2,6 +2,7 @@
 
 import logging
 import os
+import select
 import subprocess
 import sys
 import threading
@@ -18,14 +19,16 @@ from echolink_test_common import DirectoryServer
 LOGGER = logging.getLogger(__name__)
 
 NUM_ENTRIES = 15000
+FIRST_NODE = 123001
+LAST_NODE = FIRST_NODE + NUM_ENTRIES - 1
 
 
 def build_directory_payload(count):
     lines = []
     for i in range(count):
-        n = 123001 + i
-        a = (i // 65025) % 250
-        b = (i // 255) % 255
+        n = FIRST_NODE + i
+        a = (i // (254 * 254)) % 250
+        b = (i // 254) % 254
         c = (i % 254) + 1
         lines.append(f"T{i:05X}\nNode {i} [ON 00:00]\n{n}\n10.{a}.{b}.{c}\n")
     body = "".join(lines).encode("ascii")
@@ -51,25 +54,27 @@ class EchoLinkCliLockContentionTest(TestCase):
             if not self.directory.directory_sent.wait(15):
                 raise AssertionError("Asterisk did not download the EchoLink directory")
 
-            # Wait briefly for do_el_directory() to finish inserting all entries.
+            # Wait for do_el_directory() to finish inserting all entries by
+            # polling for the last entry (entries are inserted in order).
+            last_marker = f"{LAST_NODE}|"
             last_out = ""
             last_err = ""
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 probe = subprocess.run(
-                    [ast_bin, "-C", ast_conf, "-rx", "echolink dbget nodename 123002"],
+                    [ast_bin, "-C", ast_conf, "-rx", f"echolink dbget nodename {LAST_NODE}"],
                     capture_output=True,
                     text=True,
                     timeout=5,
                 )
                 last_out, last_err = probe.stdout, probe.stderr
-                if "123002|" in probe.stdout:
+                if last_marker in probe.stdout:
                     break
                 time.sleep(0.2)
             else:
                 raise AssertionError(
-                    "Directory entry 123002 did not appear in el_db (stdout=%r, stderr=%r)"
-                    % (last_out, last_err)
+                    "Last directory entry %d did not appear in el_db (stdout=%r, stderr=%r)"
+                    % (LAST_NODE, last_out, last_err)
                 )
 
             # Start dbdump without draining stdout so rasterisk stops reading
@@ -79,14 +84,23 @@ class EchoLinkCliLockContentionTest(TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
+            # Confirm dbdump has started writing output and is stalled (not exited).
+            ready, _, _ = select.select([dump_proc.stdout], [], [], 5.0)
+            if not ready:
+                raise AssertionError("echolink dbdump produced no output within 5.0s")
             time.sleep(0.5)
+            if dump_proc.poll() is not None:
+                raise AssertionError(
+                    "echolink dbdump exited early (rc=%s) instead of stalling on full output pipe"
+                    % dump_proc.returncode
+                )
 
             # While dbdump is stalled, dbget must still complete promptly without
             # blocking on el_db_lock.
             start = time.monotonic()
             try:
                 res = subprocess.run(
-                    [ast_bin, "-C", ast_conf, "-rx", "echolink dbget nodename 123002"],
+                    [ast_bin, "-C", ast_conf, "-rx", f"echolink dbget nodename {LAST_NODE}"],
                     capture_output=True,
                     text=True,
                     timeout=2.0,
@@ -98,8 +112,13 @@ class EchoLinkCliLockContentionTest(TestCase):
                 )
             elapsed = time.monotonic() - start
             LOGGER.info("echolink dbget completed in %.3fs while dbdump was stalled", elapsed)
-            if "123002|" not in res.stdout:
+            if last_marker not in res.stdout:
                 raise AssertionError("Unexpected dbget output: %r" % res.stdout)
+            if dump_proc.poll() is not None:
+                raise AssertionError(
+                    "echolink dbdump finished (rc=%s) before dbget verification completed"
+                    % dump_proc.returncode
+                )
 
             self.passed = True
         except Exception:

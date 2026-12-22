@@ -4,7 +4,7 @@ testinfo:
         Populate the EchoLink directory database with enough entries to fill
         the Asterisk CLI control socket buffer. Start `echolink dbdump nodename`
         without reading its stdout so ast_cli() blocks, then run
-        then run `echolink dbget nodename 123002` from a second CLI client. On master,
+        then run `echolink dbget nodename` for the last entry from a second CLI client. On master,
         el_db_lock is held across ast_cli() so dbget stalls until dbdump drains;
         with lock narrowing, dbget completes immediately.
 
