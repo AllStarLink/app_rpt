@@ -2956,9 +2956,9 @@ static int el_do_dbdump(int fd, int argc, const char *const *argv)
 	ast_mutex_unlock(&el_db_lock);
 
 	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
-		struct eldb node = AST_VECTOR_GET(&entries, i);
+		struct eldb *node = AST_VECTOR_GET_ADDR(&entries, i);
 
-		ast_cli(fd, "%s|%s|%s\n", node.nodenum, node.callsign, node.ipaddr);
+		ast_cli(fd, "%s|%s|%s\n", node->nodenum, node->callsign, node->ipaddr);
 	}
 	AST_VECTOR_FREE(&entries);
 	return RESULT_SUCCESS;
