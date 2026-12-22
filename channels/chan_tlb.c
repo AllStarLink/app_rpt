@@ -990,7 +990,7 @@ static struct TLB_pvt *TLB_alloc(const char *data)
 static int TLB_hangup(struct ast_channel *ast)
 {
 	struct TLB_pvt *p = ast_channel_tech_pvt(ast);
-	struct TLB_instance *instp = p->instp;
+	struct TLB_instance *instp;
 	int i, n;
 	unsigned char bye[50];
 	struct sockaddr_in sin;
@@ -1001,6 +1001,7 @@ static int TLB_hangup(struct ast_channel *ast)
 		return 0;
 	}
 
+	instp = p->instp;
 	if (!instp->confmode) {
 		if (!ast_strlen_zero(p->ip)) {
 			struct TLB_node **found;
