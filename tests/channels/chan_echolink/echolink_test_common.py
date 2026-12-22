@@ -1,8 +1,10 @@
 """Shared helpers for chan_echolink testsuite tests."""
 
+import os
 import socket
 import socketserver
 import struct
+import subprocess
 import threading
 import time
 
@@ -187,3 +189,33 @@ class EchoLinkPeer:
     def close(self):
         self.audio.close()
         self.control.close()
+
+
+def wait_for_directory_nodes(ast, nodenums, timeout=15):
+    """Poll Asterisk CLI until all expected directory node numbers are loaded in el_db."""
+    ast_bin = ast.ast_binary
+    ast_conf = os.path.join(ast.base, "etc", "asterisk", "asterisk.conf")
+    remaining_nodes = [str(n) for n in nodenums]
+    deadline = time.monotonic() + timeout
+    last_out = ""
+    last_err = ""
+
+    while remaining_nodes and time.monotonic() < deadline:
+        node = remaining_nodes[0]
+        probe = subprocess.run(
+            [ast_bin, "-C", ast_conf, "-rx", f"echolink dbget nodename {node}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        last_out, last_err = probe.stdout, probe.stderr
+        if f"{node}|" in probe.stdout:
+            remaining_nodes.pop(0)
+            continue
+        time.sleep(0.05)
+
+    if remaining_nodes:
+        raise AssertionError(
+            "Directory entries %r did not appear in el_db within %.1fs (stdout=%r, stderr=%r)"
+            % (remaining_nodes, timeout, last_out, last_err)
+        )
