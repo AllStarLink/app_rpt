@@ -2802,9 +2802,9 @@ static int el_do_dbget(int fd, int argc, const char *const *argv)
 			ast_copy_string(found_node.nodenum, mynode->nodenum, sizeof(found_node.nodenum));
 			ast_copy_string(found_node.callsign, mynode->callsign, sizeof(found_node.callsign));
 			ast_copy_string(found_node.ipaddr, mynode->ipaddr, sizeof(found_node.ipaddr));
+			mynode = &found_node;
 		}
 		ast_mutex_unlock(&el_db_lock);
-		mynode = &found_node;
 	} else if (c == 'c') {
 		/* Lookup node data by callsign */
 		if (lookup_node_by_callsign(argv[3], &found_node)) {
