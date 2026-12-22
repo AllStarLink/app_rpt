@@ -702,6 +702,7 @@ static int finddelim(char *str, char *strp[], size_t limit)
  * \param nodep		Pointer to eldb struct.
  * \param which		Enum for VISIT used by twalk.
  * \param closure	Pointer to eldb_vector to populate.
+ * \note Must be called with el_nodelist_lock held.
  */
 static void collect_nodes(const void *nodep, const VISIT which, void *closure)
 {
@@ -720,6 +721,7 @@ static void collect_nodes(const void *nodep, const VISIT which, void *closure)
  * \param nodep		Pointer to el_node struct.
  * \param which		Enum for VISIT used by twalk.
  * \param closure	Pointer to el_node_info_vector to populate.
+ * \note Must be called with el_nodelist_lock held.
  */
 static void collect_connected_nodes(const void *nodep, const VISIT which, void *closure)
 {
