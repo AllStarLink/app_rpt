@@ -168,10 +168,17 @@ class EchoLinkPeer:
                 % (self.callsign, len(packet), packet)
             )
 
-    def drain(self, timeout=0.05):
+    def drain(self, timeout=0.05, max_duration=None):
         for sock in (self.control, self.audio):
-            sock.settimeout(timeout)
+            deadline = None if max_duration is None else time.monotonic() + max_duration
             while True:
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    sock.settimeout(min(timeout, remaining))
+                else:
+                    sock.settimeout(timeout)
                 try:
                     sock.recvfrom(4096)
                 except socket.timeout:

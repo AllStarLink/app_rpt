@@ -82,11 +82,11 @@ class EchoLinkReconnectStaleSendTest(TestCase):
             for _ in range(5):
                 peer2.send_bye()
                 time.sleep(0.1)
-                peer2.drain()
+                peer2.drain(max_duration=0.1)
                 peer2.send_connect_request()
                 expected_ups += 1
                 self.wait_for_up_count(expected_ups, timeout=5)
-                peer2.drain()
+                peer2.drain(max_duration=0.1)
 
             stop_sender.set()
             sender_thread.join(timeout=2)
