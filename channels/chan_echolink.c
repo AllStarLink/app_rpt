@@ -3039,10 +3039,10 @@ static int el_do_show_nodes(int fd, int argc, const char *const *argv)
 
 	ast_cli(fd, "   Node  Call Sign  IP Address        Name\n");
 	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
-		struct el_node_info entry = AST_VECTOR_GET(&entries, i);
+		const struct el_node_info *entry = AST_VECTOR_GET_ADDR(&entries, i);
 
-		ast_cli(fd, "%7i  %-10s %-15s   %-32s\n", entry.node->nodenum, entry.call, entry.node->ip, entry.name);
-		ao2_cleanup(entry.node);
+		ast_cli(fd, "%7i  %-10s %-15s   %-32s\n", entry->node->nodenum, entry->call, entry->node->ip, entry->name);
+		ao2_cleanup(entry->node);
 	}
 	AST_VECTOR_FREE(&entries);
 	return RESULT_SUCCESS;
@@ -3088,10 +3088,10 @@ static int el_do_show_stats(int fd, int argc, const char *const *argv)
 		instances[0]->rx_audio_packets, instances[0]->tx_audio_packets, instances[0]->rx_bad_packets);
 
 	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
-		struct el_node_stat entry = AST_VECTOR_GET(&entries, i);
+		const struct el_node_stat *entry = AST_VECTOR_GET_ADDR(&entries, i);
 
-		ast_cli(fd, "%7i  %10i %10i %10i %10i %7.2f\n", entry.nodenum, entry.rx_ctrl_packets, entry.tx_ctrl_packets,
-			entry.rx_audio_packets, entry.tx_audio_packets, entry.jitter);
+		ast_cli(fd, "%7i  %10i %10i %10i %10i %7.2f\n", entry->nodenum, entry->rx_ctrl_packets, entry->tx_ctrl_packets,
+			entry->rx_audio_packets, entry->tx_audio_packets, entry->jitter);
 	}
 	AST_VECTOR_FREE(&entries);
 
