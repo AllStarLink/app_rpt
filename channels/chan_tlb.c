@@ -990,37 +990,46 @@ static struct TLB_pvt *TLB_alloc(const char *data)
 static int TLB_hangup(struct ast_channel *ast)
 {
 	struct TLB_pvt *p = ast_channel_tech_pvt(ast);
-	struct TLB_instance *instp = p->instp;
+	struct TLB_instance *instp;
 	int i, n;
 	unsigned char bye[50];
 	struct sockaddr_in sin;
 
-	if (!instp->confmode) {
-		ast_debug(1, "Sent bye to IP address %s\n", p->ip);
-
-		ast_mutex_lock(&instp->lock);
-		ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
-		instp->TLB_node_test.port = p->port;
-		find_delete(instp, &instp->TLB_node_test, NULL);
-		p->owner = NULL;
-		p->hangup = 0;
-		ast_mutex_unlock(&instp->lock);
-
-		n = rtcp_make_bye(bye, sizeof(bye), "disconnected");
-		sin.sin_family = AF_INET;
-		sin.sin_addr.s_addr = inet_addr(p->ip);
-		sin.sin_port = htons(p->port + 1);
-		for (i = 0; i < 20; i++) {
-			sendto(instp->ctrl_sock, bye, n, 0, (struct sockaddr *) &sin, sizeof(sin));
-		}
-	}
 	ast_debug(1, "Hanging up (%s)\n", ast_channel_name(ast));
-	if (!ast_channel_tech_pvt(ast)) {
+	if (!p) {
 		ast_log(LOG_WARNING, "Asked to hangup channel not connected\n");
 		return 0;
 	}
+
+	instp = p->instp;
+	if (!instp->confmode) {
+		if (!ast_strlen_zero(p->ip)) {
+			struct TLB_node **found;
+
+			ast_mutex_lock(&instp->lock);
+			ast_copy_string(instp->TLB_node_test.ip, p->ip, sizeof(instp->TLB_node_test.ip));
+			instp->TLB_node_test.port = p->port;
+			/* Only delete the tree entry if it belongs to this channel,
+			 * so a rejected duplicate cannot tear down an existing call. */
+			found = (struct TLB_node **) tfind(&instp->TLB_node_test, &instp->TLB_node_list, compare_ip);
+			if (found && *found && (*found)->p == p) {
+				find_delete(instp, &instp->TLB_node_test, NULL);
+			}
+			ast_mutex_unlock(&instp->lock);
+			n = rtcp_make_bye(bye, sizeof(bye), "disconnected");
+			sin.sin_family = AF_INET;
+			sin.sin_addr.s_addr = inet_addr(p->ip);
+			sin.sin_port = htons(p->port + 1);
+			for (i = 0; i < 20; i++) {
+				sendto(instp->ctrl_sock, bye, n, 0, (struct sockaddr *) &sin, sizeof(sin));
+			}
+			ast_debug(1, "Sent bye to IP address %s\n", p->ip);
+		}
+	}
+
 	ast_mutex_lock(&p->lock);
 	p->owner = NULL;
+	p->hangup = 0;
 	ast_mutex_unlock(&p->lock);
 	TLB_destroy(p);
 	ast_channel_tech_pvt_set(ast, NULL);
@@ -2072,13 +2081,13 @@ static int tlb_set_nativeformats(struct ast_channel *chan, int txcodec, int rxco
 static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char *call, const char *name, const char *codec,
 	struct ast_channel **answer_chan, struct ast_channel **pbx_start_chan)
 {
-	struct TLB_node *TLB_node_key = NULL;
+	struct TLB_node **found_node, *TLB_node_key = NULL;
 	struct ast_channel *chan;
 	struct ast_config *cfg = NULL;
 	struct ast_flags zeroflag = { 0 };
 	struct ast_variable *v;
 	char *sval, *strs[10], mycodec[20];
-	int i = 0, n;
+	int i = 0, n, inbound_call;
 
 	mycodec[0] = 0;
 	if (codec) {
@@ -2092,6 +2101,7 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 	ast_copy_string(TLB_node_key->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
 	TLB_node_key->port = instp->TLB_node_test.port;
 	ast_copy_string(TLB_node_key->name, name, TLB_NAME_SIZE);
+	TLB_node_key->p = NULL;
 	/* find the node that matches the ipaddr and call */
 	if (!(cfg = ast_config_load(config, zeroflag))) {
 		ast_log(LOG_ERROR, "Unable to load config %s\n", config);
@@ -2147,45 +2157,82 @@ static int do_new_call(struct TLB_instance *instp, struct TLB_pvt *p, const char
 			return -1;
 		}
 	}
-	if (tsearch(TLB_node_key, &instp->TLB_node_list, compare_ip)) {
-		ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
-		if (instp->confmode) {
-			TLB_node_key->p = instp->confp;
-		} else {
-			if (p == NULL) { /* if a new inbound call */
-				p = TLB_alloc((void *) instp->name);
-				if (!p) {
-					ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
-					tdelete(TLB_node_key, &instp->TLB_node_list, compare_ip);
-					ast_free(TLB_node_key);
-					return -1;
-				}
-				TLB_node_key->p = p;
-				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
-				TLB_node_key->p->port = instp->TLB_node_test.port;
-				chan = TLB_new(TLB_node_key->p, AST_STATE_RINGING, TLB_node_key->nodenum, NULL, NULL, 0);
-				if (!chan) {
-					TLB_destroy(TLB_node_key->p);
-					tdelete(TLB_node_key, &instp->TLB_node_list, compare_ip);
-					ast_free(TLB_node_key);
-					return -1;
-				}
-				if (pbx_start_chan) {
-					*pbx_start_chan = ast_channel_ref(chan);
-				} else if (answer_chan) {
-					*answer_chan = ast_channel_ref(chan);
-				}
-			} else {
-				TLB_node_key->p = p;
-				ast_copy_string(TLB_node_key->p->ip, instp->TLB_node_test.ip, TLB_IP_SIZE);
-				TLB_node_key->p->port = instp->TLB_node_test.port;
-			}
+	inbound_call = (!instp->confmode && p == NULL);
+	/* Publish the node only after it is complete. For an inbound call the
+	 * Asterisk channel is allocated outside instp->lock to avoid the
+	 * TLB_call()/ast_channel_alloc() deadlock, but the node must not be
+	 * visible in the tree while its p field is still unset: a reconnecting
+	 * peer racing with a previous channel's TLB_hangup() could otherwise
+	 * find the incomplete node by IP and dereference an uninitialized p. */
+	if (inbound_call) {
+		ast_mutex_unlock(&instp->lock);
+		p = TLB_alloc((void *) instp->name);
+		if (!p) {
+			ast_log(LOG_ERROR, "Cannot alloc TLB channel\n");
+			ast_mutex_lock(&instp->lock);
+			ast_free(TLB_node_key);
+			return -1;
 		}
+		ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
+		p->port = TLB_node_key->port;
+		chan = TLB_new(p, AST_STATE_RINGING, TLB_node_key->nodenum, NULL, NULL, 0);
+		if (!chan) {
+			TLB_destroy(p);
+			p = NULL;
+			ast_mutex_lock(&instp->lock);
+			ast_free(TLB_node_key);
+			return -1;
+		}
+		ast_mutex_lock(&instp->lock);
+		TLB_node_key->p = p;
+	} else if (instp->confmode) {
+		TLB_node_key->p = instp->confp;
 	} else {
+		TLB_node_key->p = p;
+		/* Defer publishing the peer address into p until insertion
+		 * succeeds, so a rejected duplicate does not leave this channel
+		 * claiming the peer's IP (which would make TLB_hangup() delete
+		 * the existing node). */
+	}
+
+	found_node = tsearch(TLB_node_key, &instp->TLB_node_list, compare_ip);
+	if (!found_node || *found_node != TLB_node_key) {
 		ast_log(LOG_ERROR, "tsearch() failed to add CALL = %s,ip = %s,port = %u\n", TLB_node_key->call, TLB_node_key->ip,
 			TLB_node_key->port & 0xffff);
+		if (inbound_call) {
+			/* Prevent TLB_hangup() from deleting the node that won
+			 * the race (or any node) by IP while tearing down our
+			 * duplicate channel. */
+			p->ip[0] = '\0';
+			ast_hangup(chan);
+			p = NULL;
+		} else if (!instp->confmode && p) {
+			/* Rejected duplicate outbound attempt: make sure this
+			 * channel does not claim the peer's IP. */
+			p->ip[0] = '\0';
+		}
 		ast_free(TLB_node_key);
 		return -1;
+	}
+	ast_debug(1, "tlb: new CALL = %s, ip = %s, port = %u\n", TLB_node_key->call, TLB_node_key->ip, TLB_node_key->port & 0xffff);
+
+	if (!instp->confmode && p) {
+		ast_copy_string(p->ip, TLB_node_key->ip, TLB_IP_SIZE);
+		p->port = TLB_node_key->port;
+	}
+	if (inbound_call) {
+		if (pbx_start_chan) {
+			*pbx_start_chan = ast_channel_ref(chan);
+		} else if (answer_chan) {
+			*answer_chan = ast_channel_ref(chan);
+		}
+		/* Release the reference returned by TLB_new(); the pending-action
+		 * reference above (and the separate PBX reference taken in
+		 * tlb_flush_pending_channels()) now own the channel. Only do this
+		 * when a pending reference was actually stored. */
+		if (pbx_start_chan || answer_chan) {
+			ast_channel_unref(chan);
+		}
 	}
 	if (mycodec[0]) {
 		p->txcodec = i;
@@ -2205,15 +2252,19 @@ static void tlb_flush_pending_channels(struct ast_channel **answer_chan, struct 
 			.src = __PRETTY_FUNCTION__,
 		};
 		struct TLB_pvt *p = ast_channel_tech_pvt(*pbx_start_chan);
+		/* Keep a separate reference for the PBX, as el_new() does, so that
+		 * releasing the pending-action reference below does not take away
+		 * the reference the PBX thread still needs. */
+		struct ast_channel *chan = ast_channel_ref(*pbx_start_chan);
 
-		if (ast_pbx_start(*pbx_start_chan)) {
-			ast_log(LOG_WARNING, "Unable to start PBX on %s\n", ast_channel_name(*pbx_start_chan));
+		if (ast_pbx_start(chan)) {
+			ast_log(LOG_WARNING, "Unable to start PBX on %s\n", ast_channel_name(chan));
 			if (p) {
 				ast_mutex_lock(&p->lock);
 				p->owner = NULL;
 				ast_mutex_unlock(&p->lock);
 			}
-			ast_hangup(*pbx_start_chan);
+			ast_hangup(chan);
 		} else {
 			ast_queue_frame(*pbx_start_chan, &f);
 		}
