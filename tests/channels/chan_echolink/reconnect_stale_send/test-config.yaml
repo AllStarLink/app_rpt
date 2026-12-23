@@ -1,0 +1,19 @@
+testinfo:
+    summary: 'Verify no stale sends or crashes during rapid reconnects'
+    description: |
+        Connect two EchoLink peers to the same instance. Repeatedly disconnect
+        and reconnect one peer at the same IP address while the other peer
+        broadcasts tagged text messages. Verify that the channel driver stays
+        healthy and responsive, and that a peer receives no stale text packets
+        tagged for a previous connection lifetime after reconnecting.
+
+properties:
+    dependencies:
+        - python: 'twisted'
+        - asterisk: 'chan_echolink'
+        - asterisk: 'codec_gsm'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_timing_timerfd'
+    tags:
+        - echolink
+        - channels

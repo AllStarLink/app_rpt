@@ -1,0 +1,20 @@
+testinfo:
+    summary: 'Verify EchoLink behavior when directory information is absent'
+    description: |
+        Start Asterisk with no EchoLink directory server listening so the
+        internal directory database remains empty. Verify that CLI dbdump and
+        dbget handle the empty database cleanly, that an outbound call to an
+        unknown node is rejected without creating a channel, that an inbound
+        connection request from an unknown IP is not accepted, and that
+        chan_echolink unloads cleanly with empty directory trees.
+
+properties:
+    dependencies:
+        - python: 'twisted'
+        - asterisk: 'chan_echolink'
+        - asterisk: 'codec_gsm'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_timing_timerfd'
+    tags:
+        - echolink
+        - channels

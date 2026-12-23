@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+
+import logging
+import os
+import sys
+import threading
+import time
+
+from twisted.internet import reactor
+
+sys.path.append("lib/python")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from asterisk.test_case import TestCase
+from echolink_test_common import (
+    AUDIO_PORT,
+    CONTROL_PORT,
+    DirectoryServer,
+    EchoLinkPeer,
+    wait_for_directory_nodes,
+)
+
+LOGGER = logging.getLogger(__name__)
+
+EL0_AUDIO_PORT = AUDIO_PORT
+EL0_CTRL_PORT = CONTROL_PORT
+EL1_AUDIO_PORT = 20000
+EL1_CTRL_PORT = EL1_AUDIO_PORT + 1
+DIRECTORY_ENTRIES = (
+    b"PEER1\nPeer One [ON 00:00]\n123001\n127.0.0.2\n"
+    b"PEER2\nPeer Two [ON 00:00]\n123002\n127.0.0.3\n"
+    b"PEER3\nPeer Three [ON 00:00]\n123003\n127.0.0.4\n"
+)
+
+
+class EchoLinkCrossInstanceTextTest(TestCase):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+        self.event_condition = threading.Condition()
+        self.up_channels = set()
+        self.passed = False
+        self.completed = False
+        self.create_asterisk()
+
+    def ami_connect(self, ami):
+        ami.registerEvent("Newstate", self.on_newstate)
+        threading.Thread(target=self.run_scenario, daemon=True).start()
+
+    def on_newstate(self, ami, event):
+        if (event.get("channelstatedesc") == "Up"
+                and event.get("channel", "").startswith("echolink/")):
+            with self.event_condition:
+                self.up_channels.add(event["channel"])
+                self.event_condition.notify_all()
+
+    def wait_for_up_count(self, expected, timeout=10):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while len(self.up_channels) < expected:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(
+                        "Timed out waiting for %d Up channels (got %d: %r)"
+                        % (expected, len(self.up_channels), sorted(self.up_channels))
+                    )
+                self.event_condition.wait(remaining)
+
+    def run_scenario(self):
+        peer1 = EchoLinkPeer("127.0.0.2", "PEER1", "Peer One", EL0_AUDIO_PORT, EL0_CTRL_PORT)
+        peer2 = EchoLinkPeer("127.0.0.3", "PEER2", "Peer Two", EL1_AUDIO_PORT, EL1_CTRL_PORT)
+        peer3 = EchoLinkPeer("127.0.0.4", "PEER3", "Peer Three", EL0_AUDIO_PORT, EL0_CTRL_PORT)
+        try:
+            if not self.directory.directory_sent.wait(10):
+                raise AssertionError("Asterisk did not download the EchoLink directory")
+            wait_for_directory_nodes(self.ast[0], ("123001", "123002", "123003"))
+
+            peer1.send_connect_request()
+            peer2.send_connect_request()
+            peer3.send_connect_request()
+            self.wait_for_up_count(3)
+
+            # Give initial welcome messages time to arrive, then drain all sockets.
+            time.sleep(0.5)
+            for peer in (peer1, peer2, peer3):
+                peer.drain()
+
+            # Send a text on el1 so master populates el1->text_packet.
+            peer2.send_text(b"EL1_FIRST")
+            time.sleep(0.3)
+            for peer in (peer1, peer2, peer3):
+                peer.drain()
+
+            # Now send a text on el0. PEER3 (on el0) must receive it;
+            # PEER2 (on el1) must NOT receive el0's text or any spurious packet
+            # (master walks el_node_list across instances and calls sendto() on
+            # el1->audio_sock with NULL/0 or another thread's text_packet).
+            peer1.send_text(b"EL0_ONLY")
+            peer3.receive_audio_text(b"EL0_ONLY")
+            peer2.assert_no_audio_packet()
+
+            self.passed = True
+        except Exception:
+            LOGGER.exception("Cross-instance text isolation test failed")
+            self.passed = False
+        finally:
+            for peer in (peer1, peer2, peer3):
+                try:
+                    peer.send_bye()
+                except OSError:
+                    pass
+                peer.close()
+            self.completed = True
+            reactor.callFromThread(self.stop_reactor)
+
+    def run(self):
+        super().run()
+        self.create_ami_factory()
+
+
+def main():
+    directory = DirectoryServer(entries=DIRECTORY_ENTRIES)
+    directory.start()
+    test = EchoLinkCrossInstanceTextTest(directory)
+    try:
+        reactor.run()
+    finally:
+        directory.stop()
+    return 0 if test.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

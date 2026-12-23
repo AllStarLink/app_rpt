@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+
+from twisted.internet import reactor
+
+sys.path.append("lib/python")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from asterisk.test_case import TestCase
+from echolink_test_common import EchoLinkPeer
+
+LOGGER = logging.getLogger(__name__)
+
+
+class EchoLinkAbsentDirectoryTest(TestCase):
+    def __init__(self):
+        super().__init__()
+        self.event_condition = threading.Condition()
+        self.up_channels = set()
+        self.manager_ami = None
+        self.originate_response = None
+        self.ami_error = None
+        self.passed = False
+        self.create_asterisk()
+
+    def ami_connect(self, ami):
+        self.manager_ami = ami
+        ami.registerEvent("Newstate", self.on_newstate)
+        threading.Thread(target=self.run_scenario, daemon=True).start()
+
+    def on_newstate(self, ami, event):
+        if (event.get("channelstatedesc") == "Up"
+                and event.get("channel", "").startswith("echolink/")):
+            with self.event_condition:
+                self.up_channels.add(event["channel"])
+                self.event_condition.notify_all()
+
+    def originate(self, node):
+        with self.event_condition:
+            self.originate_response = None
+            self.ami_error = None
+
+        def action():
+            deferred = self.manager_ami.originate(
+                channel="echolink/el0/%s" % node,
+                context="echolink-test",
+                exten="1999",
+                priority=1,
+                timeout=5,
+                nowait=False,
+            )
+            deferred.addCallback(self.on_originate_response)
+            deferred.addErrback(self.on_originate_error)
+
+        reactor.callFromThread(action)
+
+    def on_originate_response(self, response):
+        with self.event_condition:
+            self.originate_response = response
+            self.event_condition.notify_all()
+        return response
+
+    def on_originate_error(self, reason):
+        with self.event_condition:
+            self.ami_error = reason
+            self.originate_response = reason
+            self.event_condition.notify_all()
+
+    def wait_for_originate_result(self, timeout=8):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while self.originate_response is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError("Timed out waiting for AMI originate response")
+                self.event_condition.wait(remaining)
+            return self.originate_response, self.ami_error
+
+    def run_cli(self, command):
+        ast_bin = self.ast[0].ast_binary
+        ast_conf = os.path.join(self.ast[0].base, "etc", "asterisk", "asterisk.conf")
+        return subprocess.run(
+            [ast_bin, "-C", ast_conf, "-rx", command],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+        )
+
+    def run_scenario(self):
+        peer = EchoLinkPeer("127.0.0.2", "PEER1", "Peer One")
+        try:
+            # 1. Verify empty directory CLI commands succeed cleanly.
+            dump = self.run_cli("echolink dbdump nodename")
+            if dump.returncode != 0:
+                raise AssertionError(
+                    "echolink dbdump failed on empty directory (rc=%d, stdout=%r, stderr=%r)"
+                    % (dump.returncode, dump.stdout, dump.stderr)
+                )
+            for line in dump.stdout.splitlines():
+                if "|" in line:
+                    raise AssertionError("Unexpected directory entry in empty dbdump: %r" % line)
+
+            for query in (
+                "echolink dbget nodename 123001",
+                "echolink dbget callsign PEER1",
+                "echolink dbget ipaddr 127.0.0.2",
+            ):
+                res = self.run_cli(query)
+                if "not found" not in res.stdout.lower():
+                    raise AssertionError(
+                        "Expected not-found error for %r on empty directory, got: %r"
+                        % (query, res.stdout)
+                    )
+
+            # 2. Verify outbound call fails cleanly when directory is absent.
+            self.originate("123001")
+            response, error = self.wait_for_originate_result()
+            if error is None:
+                raise AssertionError(
+                    "Outbound call succeeded despite absent directory: %r" % (response,)
+                )
+
+            # 3. Verify inbound connect request from an unknown IP is not accepted.
+            peer.send_connect_request()
+            time.sleep(1.0)
+            with self.event_condition:
+                if self.up_channels:
+                    raise AssertionError(
+                        "Unexpected EchoLink channel(s) came up with absent directory: %r"
+                        % sorted(self.up_channels)
+                    )
+
+            self.passed = True
+        except Exception:
+            LOGGER.exception("Absent directory test failed")
+            self.passed = False
+        finally:
+            peer.close()
+            reactor.callFromThread(self.stop_reactor)
+
+    def run(self):
+        super().run()
+        self.create_ami_factory()
+
+
+def main():
+    test = EchoLinkAbsentDirectoryTest()
+    reactor.run()
+    return 0 if test.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

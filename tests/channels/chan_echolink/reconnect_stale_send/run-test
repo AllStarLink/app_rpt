@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+
+import logging
+import os
+import re
+import socket
+import sys
+import threading
+import time
+
+from twisted.internet import reactor
+
+sys.path.append("lib/python")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from asterisk.test_case import TestCase
+from echolink_test_common import DirectoryServer, EchoLinkPeer, wait_for_directory_nodes
+
+LOGGER = logging.getLogger(__name__)
+
+DIRECTORY_ENTRIES = (
+    b"PEER1\nPeer One [ON 00:00]\n123001\n127.0.0.2\n"
+    b"PEER2\nPeer Two [ON 00:00]\n123002\n127.0.0.3\n"
+    b"PEER3\nPeer Three [ON 00:00]\n123003\n127.0.0.4\n"
+)
+
+GEN_RE = re.compile(rb"GEN_(\d+)_\d+")
+
+
+def assert_not_stale(packet, min_epoch):
+    match = GEN_RE.search(packet)
+    if match:
+        pkt_epoch = int(match.group(1))
+        if pkt_epoch < min_epoch:
+            raise AssertionError(
+                "Received stale text from connection epoch %d after reconnecting as epoch %d: %r"
+                % (pkt_epoch, min_epoch, packet)
+            )
+
+
+class EchoLinkReconnectStaleSendTest(TestCase):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+        self.event_condition = threading.Condition()
+        self.up_count = 0
+        self.hangup_count = 0
+        self.passed = False
+        self.create_asterisk()
+
+    def ami_connect(self, ami):
+        ami.registerEvent("Newstate", self.on_newstate)
+        ami.registerEvent("Hangup", self.on_hangup)
+        threading.Thread(target=self.run_scenario, daemon=True).start()
+
+    def on_newstate(self, ami, event):
+        if (event.get("channelstatedesc") == "Up"
+                and event.get("channel", "").startswith("echolink/")):
+            with self.event_condition:
+                self.up_count += 1
+                self.event_condition.notify_all()
+
+    def on_hangup(self, ami, event):
+        if event.get("channel", "").startswith("echolink/"):
+            with self.event_condition:
+                self.hangup_count += 1
+                self.event_condition.notify_all()
+
+    def wait_for_up_count(self, expected, timeout=10):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while self.up_count < expected:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(
+                        "Timed out waiting for %d Up events (got %d)"
+                        % (expected, self.up_count)
+                    )
+                self.event_condition.wait(remaining)
+
+    def wait_for_hangup_count(self, expected, timeout=10):
+        deadline = time.monotonic() + timeout
+        with self.event_condition:
+            while self.hangup_count < expected:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(
+                        "Timed out waiting for %d Hangup events (got %d)"
+                        % (expected, self.hangup_count)
+                    )
+                self.event_condition.wait(remaining)
+
+    def check_packets_for_stale(self, peer, min_epoch, duration=0.15, require_current=False):
+        """Read peer's audio socket for duration and reject any packet from an older epoch."""
+        saw_current = False
+        deadline = time.monotonic() + duration
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            peer.audio.settimeout(min(0.05, remaining))
+            try:
+                packet, _ = peer.audio.recvfrom(2048)
+            except socket.timeout:
+                continue
+            assert_not_stale(packet, min_epoch)
+            match = GEN_RE.search(packet)
+            if match and int(match.group(1)) == min_epoch:
+                saw_current = True
+        if require_current and not saw_current:
+            raise AssertionError(
+                "Did not receive any current-epoch (%d) text after reconnecting" % min_epoch
+            )
+
+    def receive_checking_stale(self, peer, expected, min_epoch, timeout=5):
+        """Wait for expected text while rejecting any stale packets from earlier epochs."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            peer.audio.settimeout(max(0.01, deadline - time.monotonic()))
+            packet, _ = peer.audio.recvfrom(2048)
+            assert_not_stale(packet, min_epoch)
+            if expected in packet:
+                return packet
+        raise AssertionError("%s did not receive expected EchoLink text: %r" % (peer.callsign, expected))
+
+    def run_scenario(self):
+        peer1 = EchoLinkPeer("127.0.0.2", "PEER1", "Peer One")
+        peer2 = EchoLinkPeer("127.0.0.3", "PEER2", "Peer Two")
+        peer3 = EchoLinkPeer("127.0.0.4", "PEER3", "Peer Three")
+        stop_sender = threading.Event()
+        epoch_lock = threading.Lock()
+        current_epoch = [0]
+        sender_thread = None
+        try:
+            if not self.directory.directory_sent.wait(10):
+                raise AssertionError("Asterisk did not download the EchoLink directory")
+            wait_for_directory_nodes(self.ast[0], ("123001", "123002", "123003"))
+
+            peer1.send_connect_request()
+            peer2.send_connect_request()
+            peer3.send_connect_request()
+            self.wait_for_up_count(3)
+
+            # Send epoch-tagged text from PEER1 continuously while PEER2 churns connections.
+            def blast_text():
+                seq = 0
+                while not stop_sender.is_set():
+                    with epoch_lock:
+                        ep = current_epoch[0]
+                        peer1.send_text(b"GEN_%d_%d" % (ep, seq))
+                    seq += 1
+                    time.sleep(0.02)
+
+            sender_thread = threading.Thread(target=blast_text, daemon=True)
+            sender_thread.start()
+
+            expected_ups = 3
+            expected_hangups = 0
+            for next_epoch in range(1, 6):
+                # Disconnect PEER2 while previous-epoch text is actively being sent.
+                peer2.send_bye()
+                expected_hangups += 1
+                self.wait_for_hangup_count(expected_hangups, timeout=5)
+
+                # Advance the sender epoch atomically so no further old-epoch packets
+                # are transmitted by PEER1, then send a barrier sentinel and wait for
+                # the still-connected PEER3 to receive it. Because el_reader consumes
+                # instp->audio_sock in FIFO order, receiving the sentinel proves
+                # Asterisk has already processed every queued old-epoch datagram
+                # before PEER2 reconnects.
+                sentinel = b"BARRIER_%d" % next_epoch
+                with epoch_lock:
+                    current_epoch[0] = next_epoch
+                    peer1.send_text(sentinel)
+                peer3.receive_audio_text(sentinel, timeout=5)
+                peer2.drain(max_duration=0.1)
+
+                # Reconnect PEER2 at the same IP and verify only current-epoch text arrives.
+                peer2.send_connect_request()
+                expected_ups += 1
+                self.wait_for_up_count(expected_ups, timeout=5)
+                self.check_packets_for_stale(peer2, next_epoch, duration=0.15, require_current=True)
+
+            final_epoch = current_epoch[0]
+            stop_sender.set()
+            sender_thread.join(timeout=2)
+
+            # Verify a fresh post-churn text message is delivered cleanly with no stale packets.
+            peer1.send_text(b"FINAL_OK")
+            self.receive_checking_stale(peer2, b"FINAL_OK", final_epoch)
+
+            # Verify reverse direction as well.
+            peer2.send_text(b"REPLY_OK")
+            peer1.receive_audio_text(b"REPLY_OK")
+
+            self.passed = True
+        except Exception:
+            LOGGER.exception("Reconnect stale send test failed")
+            self.passed = False
+        finally:
+            stop_sender.set()
+            if sender_thread:
+                sender_thread.join(timeout=2)
+            for peer in (peer1, peer2, peer3):
+                try:
+                    peer.send_bye()
+                except OSError:
+                    pass
+                peer.close()
+            reactor.callFromThread(self.stop_reactor)
+
+    def run(self):
+        super().run()
+        self.create_ami_factory()
+
+
+def main():
+    directory = DirectoryServer(entries=DIRECTORY_ENTRIES)
+    directory.start()
+    test = EchoLinkReconnectStaleSendTest(directory)
+    try:
+        reactor.run()
+    finally:
+        directory.stop()
+    return 0 if test.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
