@@ -554,7 +554,7 @@ static uint64_t el_last_generation;
 AST_VECTOR(pending_vector, struct pending_ctrl);
 AST_VECTOR(pending_info_vector, struct pending_info);
 AST_VECTOR(el_node_vector, struct el_node *);
-AST_VECTOR(eldb_vector, struct eldb);
+AST_VECTOR(eldb_vector, struct eldb *);
 AST_VECTOR(el_node_info_vector, struct el_node_info);
 AST_VECTOR(el_node_stat_vector, struct el_node_stat);
 
@@ -702,16 +702,18 @@ static int finddelim(char *str, char *strp[], size_t limit)
  * \param nodep		Pointer to eldb struct.
  * \param which		Enum for VISIT used by twalk.
  * \param closure	Pointer to eldb_vector to populate.
- * \note Must be called with el_nodelist_lock held.
+ * \note Must be called with el_db_lock held.
  */
 static void collect_nodes(const void *nodep, const VISIT which, void *closure)
 {
-	const struct eldb *node = *(const struct eldb **) nodep;
+	struct eldb *node = *(struct eldb **) nodep;
 	struct eldb_vector *entries = closure;
 
 	if ((which == leaf) || (which == postorder)) {
-		if (AST_VECTOR_APPEND(entries, *node)) {
+		ao2_ref(node, +1);
+		if (AST_VECTOR_APPEND(entries, node)) {
 			ast_log(LOG_ERROR, "Unable to append database node entry.\n");
+			ao2_cleanup(node);
 		}
 	}
 }
@@ -908,7 +910,7 @@ static void el_db_delete_entries(struct eldb *node)
 			node->callsign, mynode_num, mynode_ip, mynode_call);
 	}
 
-	ast_free(node);
+	ao2_cleanup(node);
 }
 
 /*!
@@ -924,7 +926,7 @@ static struct eldb *el_db_put(const char *nodenum, const char *ipaddr, const cha
 {
 	struct eldb *node, *mynode;
 
-	node = ast_calloc(1, sizeof(struct eldb));
+	node = ao2_alloc(sizeof(struct eldb), NULL);
 	if (!node) {
 		return NULL;
 	}
@@ -2958,9 +2960,10 @@ static int el_do_dbdump(int fd, int argc, const char *const *argv)
 	ast_mutex_unlock(&el_db_lock);
 
 	for (i = 0; i < AST_VECTOR_SIZE(&entries); ++i) {
-		struct eldb *node = AST_VECTOR_GET_ADDR(&entries, i);
+		struct eldb *node = AST_VECTOR_GET(&entries, i);
 
 		ast_cli(fd, "%s|%s|%s\n", node->nodenum, node->callsign, node->ipaddr);
+		ao2_cleanup(node);
 	}
 	AST_VECTOR_FREE(&entries);
 	return RESULT_SUCCESS;
