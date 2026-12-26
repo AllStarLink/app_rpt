@@ -6,3 +6,8 @@ tests:
     - test: 'http_registration'
     - test: 'http_registration_ipv6'
     - test: 'link_connection_test'
+    - test: 'ilink_connect_disconnect'
+    - test: 'ilink_disconnect_all_restore'
+    - test: 'ilink_cmd_mode'
+    - test: 'ilink_status_and_telemetry'
+    - test: 'ilink_misc'

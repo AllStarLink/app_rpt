@@ -1,0 +1,280 @@
+"""Shared helpers for the app_rpt ilink test suite."""
+
+import logging
+import os
+import re
+
+from asterisk.test_case import TestCaseModule
+from twisted.internet import reactor
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+def parse_rpt_variables(output):
+    """Parse ``rpt show variables <node>`` CLI output into a dict."""
+    variables = {}
+    for line in output.splitlines():
+        line = line.strip()
+        if '=' in line:
+            key, value = line.split('=', 1)
+            variables[key.strip()] = value.strip()
+    return variables
+
+
+def parse_lstats(output):
+    """Parse ``rpt lstats <node>`` CLI output into a dict keyed by node."""
+    links = {}
+    for line in output.splitlines():
+        line = line.strip()
+        if not line or line.startswith('NODE') or line.startswith('----'):
+            continue
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        node = parts[0]
+        direction = parts[3]
+        state_text = ' '.join(parts[5:])
+        permanent = '(permanent)' in state_text
+        state = state_text.replace('(permanent)', '').strip()
+        links[node] = {
+            'direction': direction,
+            'state': state,
+            'permanent': permanent,
+            'raw': line,
+        }
+    return links
+
+
+class IlinkTestBase(TestCaseModule):
+    """Base TestCaseModule for asynchronous AMI-driven ilink tests."""
+
+    def __init__(self, test_path='', test_config=None):
+        super().__init__(test_path, test_config)
+        self._ami = None
+        self._timers = []
+        self._failed = False
+
+    def ami_connect(self, ami):
+        if ami.id != 0:
+            return
+        self._ami = ami
+        self.send_cli(
+            'core set debug 7 app_rpt.so',
+            lambda _o, _r: self.send_cli(
+                'core set verbose 5',
+                lambda _o2, _r2: self.start(ami)))
+
+    def start(self, ami):
+        """Override in subclasses to begin the test once AMI is connected."""
+
+    def call_later(self, delay, func, *args, **kwargs):
+        if self._stopping:
+            return None
+        timer = reactor.callLater(delay, func, *args, **kwargs)
+        self._timers.append(timer)
+        return timer
+
+    def cancel_timers(self):
+        for timer in self._timers:
+            if timer.active():
+                timer.cancel()
+        self._timers.clear()
+
+    def send_cli(self, command, callback, errback=None):
+        """Run an Asterisk CLI command asynchronously and pass output to callback."""
+        if self._stopping:
+            return None
+        deferred = self.ast[0].cli_exec(command)
+
+        def _on_resp(result):
+            if self._stopping:
+                return
+            output = result.output if hasattr(result, 'output') else str(result)
+            if isinstance(output, bytes):
+                output = output.decode('utf-8', errors='replace')
+            exitcode = getattr(result, 'exitcode', 0)
+            response = {'response': 'Success' if exitcode == 0 else 'Error'}
+            callback(output, response)
+
+        def _on_err(failure):
+            if self._stopping:
+                return
+            if errback:
+                errback(failure)
+            else:
+                self.fail('CLI command %r failed: %s' % (command, failure))
+
+        deferred.addCallbacks(_on_resp, _on_err)
+        return deferred
+
+    def send_rpt_cmd(self, command, callback=None, timeout=10.0):
+        """Send ``rpt cmd ...``, retrying only not-ready / unknown-node errors."""
+        deadline = reactor.seconds() + timeout
+
+        def _attempt():
+            if self._stopping:
+                return
+
+            def _on_resp(output, response):
+                text = output.strip()
+                if ('is not ready' in text or 'Unknown node number' in text):
+                    if reactor.seconds() >= deadline:
+                        self.fail('Timed out waiting for node ready on %r: %s'
+                                  % (command, text))
+                        return
+                    self.call_later(0.1, _attempt)
+                    return
+                if response.get('response') != 'Success':
+                    self.fail('Command %r failed: %s (%s)' %
+                              (command, response.get('response'), text))
+                    return
+                LOGGER.debug('Executed %r -> %r', command, text)
+                if callback:
+                    callback(text)
+
+            self.send_cli(command, _on_resp)
+
+        _attempt()
+
+    def get_rpt_vars(self, node, callback):
+        """Fetch and parse ``rpt show variables <node>``."""
+        def _on_resp(output, _response):
+            callback(parse_rpt_variables(output))
+
+        self.send_cli('rpt show variables %s' % node, _on_resp)
+
+    def get_lstats(self, node, callback):
+        """Fetch and parse ``rpt lstats <node>``."""
+        def _on_resp(output, _response):
+            callback(parse_lstats(output))
+
+        self.send_cli('rpt lstats %s' % node, _on_resp)
+
+    def wait_for_vars(self, node, expected, description, callback,
+                      timeout=10.0, interval=0.1):
+        """Poll ``rpt show variables <node>`` until expected pairs match."""
+        deadline = reactor.seconds() + timeout
+        last_seen = {}
+
+        def _poll():
+            if self._stopping:
+                return
+
+            def _on_vars(actual):
+                nonlocal last_seen
+                last_seen = actual
+                if all(actual.get(k) == v for k, v in expected.items()):
+                    callback(actual)
+                    return
+                if reactor.seconds() >= deadline:
+                    self.fail('%s: timed out waiting for node %s vars %r '
+                              '(last seen: %r)' %
+                              (description, node, expected,
+                               {k: last_seen.get(k) for k in expected}))
+                    return
+                self.call_later(interval, _poll)
+
+            self.get_rpt_vars(node, _on_vars)
+
+        _poll()
+
+    def wait_for_lstats(self, node, predicate, description, callback,
+                        timeout=10.0, interval=0.1):
+        """Poll ``rpt lstats <node>`` until predicate(links) is truthy."""
+        deadline = reactor.seconds() + timeout
+        last_seen = {}
+
+        def _poll():
+            if self._stopping:
+                return
+
+            def _on_links(links):
+                nonlocal last_seen
+                last_seen = links
+                if predicate(links):
+                    callback(links)
+                    return
+                if reactor.seconds() >= deadline:
+                    self.fail('%s: timed out waiting for node %s lstats '
+                              '(last seen: %r)' %
+                              (description, node, last_seen))
+                    return
+                self.call_later(interval, _poll)
+
+            self.get_lstats(node, _on_links)
+
+        _poll()
+
+    def full_log_path(self):
+        return os.path.join(
+            self.ast[0].base, 'var', 'log', 'asterisk', 'full.txt')
+
+    def read_full_log(self):
+        path = self.full_log_path()
+        try:
+            with open(path, 'r', errors='replace') as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    def wait_for_log(self, pattern, description, callback,
+                     start_offset=0, timeout=10.0, interval=0.1, flags=0):
+        """Poll Asterisk full.txt from start_offset until regex matches."""
+        regex = re.compile(pattern, flags)
+        deadline = reactor.seconds() + timeout
+
+        def _poll():
+            if self._stopping:
+                return
+            content = self.read_full_log()[start_offset:]
+            match = regex.search(content)
+            if match:
+                callback(match)
+                return
+            if reactor.seconds() >= deadline:
+                self.fail('%s: timed out waiting for log pattern %r' %
+                          (description, pattern))
+                return
+            self.call_later(interval, _poll)
+
+        _poll()
+
+    def wait_for_ready(self, nodes, callback, timeout=10.0):
+        """Wait until every node in ``nodes`` accepts ``rpt show variables``."""
+        remaining = list(nodes)
+
+        def _next():
+            if not remaining:
+                callback()
+                return
+            node = remaining[0]
+            self.wait_for_vars(
+                node, {'RPT_NUMLINKS': '0'},
+                'startup ready check for %s' % node,
+                lambda _v: (remaining.pop(0), _next()),
+                timeout=timeout)
+
+        _next()
+
+    def pass_test(self):
+        if self._stopping or self._failed:
+            return
+        self.cancel_timers()
+        self.set_passed(True)
+        self.stop_reactor()
+
+    def fail(self, message):
+        if self._stopping or self._failed:
+            return
+        self._failed = True
+        LOGGER.error('FAIL: %s', message)
+        self.cancel_timers()
+        self.set_passed(False)
+        self.stop_reactor()
+
+    def on_reactor_timeout(self):
+        LOGGER.error('FAIL: reactor timeout')
+        self._failed = True
+        self.cancel_timers()
+        self.set_passed(False)
