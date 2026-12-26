@@ -2043,6 +2043,8 @@ static void handle_link_data(struct rpt *myrpt, struct rpt_link *mylink, char *s
 		return;
 	}
 	if (*str == 'M') {
+		const char *msg;
+
 		rest = 0;
 		if (sscanf(str, S_FMT(RPT_CMD_SZ) S_FMT(RPT_SRC_SZ) S_FMT(RPT_DEST_SZ) "%n", cmd, src, dest, &rest) < 3) {
 			ast_log(LOG_WARNING, "Unable to parse message string %s\n", str);
@@ -2051,7 +2053,11 @@ static void handle_link_data(struct rpt *myrpt, struct rpt_link *mylink, char *s
 		if (!rest) {
 			return;
 		}
-		if (strlen(str + rest) < 2) {
+		msg = str + rest;
+		while (*msg && isspace((unsigned char) *msg)) {
+			msg++;
+		}
+		if (!*msg) {
 			return;
 		}
 		/* if is from me, ignore */
@@ -2061,15 +2067,15 @@ static void handle_link_data(struct rpt *myrpt, struct rpt_link *mylink, char *s
 		/* if is for one of my nodes, dont do too much! */
 		for (i = 0; i < nrpts; i++) {
 			if (!strcmp(dest, rpt_vars[i].name)) {
-				ast_verb(3, "Private Text Message for %s From %s: %s\n", rpt_vars[i].name, src, str + rest);
-				ast_debug(1, "Node %s Got Private Text Message From Node %s: %s\n", rpt_vars[i].name, src, str + rest);
+				ast_verb(3, "Private Text Message for %s From %s: %s\n", rpt_vars[i].name, src, msg);
+				ast_debug(1, "Node %s Got Private Text Message From Node %s: %s\n", rpt_vars[i].name, src, msg);
 				return;
 			}
 		}
 		/* if is for everyone, at least log it */
 		if (!strcmp(dest, "0")) {
-			ast_verb(3, "Text Message From %s: %s\n", src, str + rest);
-			ast_debug(1, "Node %s Got Text Message From Node %s: %s\n", myrpt->name, src, str + rest);
+			ast_verb(3, "Text Message From %s: %s\n", src, msg);
+			ast_debug(1, "Node %s Got Text Message From Node %s: %s\n", myrpt->name, src, msg);
 		}
 		distribute_to_all_links(myrpt, mylink, src, NULL, &wf);
 		return;
