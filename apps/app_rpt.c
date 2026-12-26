@@ -1253,6 +1253,20 @@ static void statpost(struct rpt *myrpt, struct ast_str *pairs)
  * Function stream data
  */
 
+/*!
+ * \brief Free the command string and close both ends of the outstream pipe after a failed start.
+ * \param myrpt	The node's rpt structure
+ * \param str	Copy of the outstream command, allocated by startoutstream()
+ */
+static void outstream_cleanup(struct rpt *myrpt, char *str)
+{
+	ast_free(str);
+	close(myrpt->outstreampipe[0]);
+	close(myrpt->outstreampipe[1]);
+	myrpt->outstreampipe[0] = -1;
+	myrpt->outstreampipe[1] = -1;
+}
+
 static void startoutstream(struct rpt *myrpt)
 {
 	char *str;
@@ -1285,22 +1299,14 @@ static void startoutstream(struct rpt *myrpt)
 		return;
 	} else if (fcntl(myrpt->outstreampipe[1], F_SETFL, O_NONBLOCK) == -1) {
 		ast_log(LOG_ERROR, "Cannot set pipe to NONBLOCK: %s", strerror(errno));
-		ast_free(str);
-		close(myrpt->outstreampipe[0]);
-		close(myrpt->outstreampipe[1]);
-		myrpt->outstreampipe[0] = -1;
-		myrpt->outstreampipe[1] = -1;
+		outstream_cleanup(myrpt, str);
 		return;
 	}
 	myrpt->outstreampid = ast_safe_fork(0);
 	if (myrpt->outstreampid == -1) {
 		ast_log(LOG_ERROR, "fork() failed: %s\n", strerror(errno));
-		ast_free(str);
 		myrpt->outstreampid = 0; /* So the master thread tries again */
-		close(myrpt->outstreampipe[0]);
-		close(myrpt->outstreampipe[1]);
-		myrpt->outstreampipe[0] = -1;
-		myrpt->outstreampipe[1] = -1;
+		outstream_cleanup(myrpt, str);
 		return;
 	} else if (!myrpt->outstreampid) {
 		close(myrpt->outstreampipe[1]);
