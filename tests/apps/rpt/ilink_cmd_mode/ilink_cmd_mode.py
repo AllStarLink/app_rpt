@@ -21,14 +21,21 @@ class IlinkCmdModeTest(IlinkTestBase):
     def _step_no_links(self):
         offset = len(self.read_full_log())
         self.send_rpt_cmd('rpt cmd 456 ilink 4 123', lambda _o:
-            self.call_later(0.5, lambda: self._after_no_links(offset)))
+            self.wait_for_log(
+                r'@@@@ ilink param = 4,123,',
+                'ilink 4 invoked with no links',
+                lambda _m: self.call_later(
+                    0.5, lambda: self._after_no_links(offset)),
+                start_offset=offset))
 
     def _after_no_links(self, offset):
         chunk = self.read_full_log()[offset:]
-        if 'T 456 REMGO' in chunk:
-            self.fail('ilink 4 sent REMGO with no active links')
+        # With no links, send_tele_link() queues no 'T 456 REMGO' frame, so
+        # check the unconditional rpt_telemetry() entry tracepoint instead.
+        if 'mode=REMGO' in chunk:
+            self.fail('ilink 4 entered REMGO telemetry with no active links')
             return
-        LOGGER.info('ilink 4 with no links correctly did not send REMGO')
+        LOGGER.info('ilink 4 with no links correctly did not enter REMGO')
         self.send_rpt_cmd('rpt cmd 456 ilink 3 123', lambda _o:
             self.wait_for_vars(
                 '456', {'RPT_ALINKS': '1,123TU'},
