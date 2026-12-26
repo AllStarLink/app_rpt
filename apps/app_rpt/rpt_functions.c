@@ -292,7 +292,7 @@ enum rpt_function_response function_ilink(struct rpt *myrpt, char *param, char *
 		}
 		if (find_node_response == RPT_NODE_NOT_FOUND) {
 			rpt_telem_select(myrpt, command_source, mylink);
-			rpt_telemetry(myrpt, CONNFAIL, NULL);
+			rpt_telemetry(myrpt, REMNOTFOUND, NULL);
 			return DC_ERROR;
 		}
 		rpt_mutex_lock(&myrpt->lock);
