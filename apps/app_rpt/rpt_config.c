@@ -376,8 +376,8 @@ int tlb_query_callsign(const char *node, char *callsign, int callsignlen)
 
 /*!
  * \brief AllStar Network node lookup by dns.
- * Calling routine should pass a buffer for nodedata and nodedatalength
- * of sufficient length. A typical response is
+ * Pass NULL and zero to check whether a node resolves without returning
+ * connection data. When a buffer is supplied, a typical response is
  * "radio@123.123.123.123:4569/50000,123.123.123.123
  * This routine uses the SRV and A/AAAA records provided by AllStarLink
  *
