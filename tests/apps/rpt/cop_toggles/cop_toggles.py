@@ -87,13 +87,22 @@ class CopTogglesTest(RptTestBase):
                 start_offset=offset))
 
     def _step_cop14_invalid(self):
-        # Non-digit argument to cop 14 must return DC_ERROR without ARB_ALPHA.
+        # Non-digit argument to cop 14 must return DC_ERROR (rv=2) without ARB_ALPHA
+        # or changing the system state. Wait for the fifth macro digit ('A') to be
+        # processed before checking silence (macro_append runs at 100 ms/digit).
         offset = len(self.read_full_log())
         self.send_cli('rpt fun 456 *914A', lambda _o, _r:
-            self.expect_log_absent(
-                'T 456 ARB_ALPHA,SS',
-                'cop 14 invalid non-digit',
-                self._step_sleep_disabled,
+            self.wait_for_log(
+                r'@@@@ action: cop, param = 14\s*\n.*collect_function_digits: rv=2\b',
+                'cop 14 invalid non-digit returned DC_ERROR',
+                lambda _m: self.expect_log_absent(
+                    'T 456 ARB_ALPHA,SS',
+                    'cop 14 invalid non-digit',
+                    lambda: self.wait_for_stats(
+                        '456', {'Selected system state': '2'},
+                        'cop 14 invalid left state at 2',
+                        lambda _s: self._step_sleep_disabled()),
+                    start_offset=offset),
                 start_offset=offset))
 
     def _step_sleep_disabled(self):
