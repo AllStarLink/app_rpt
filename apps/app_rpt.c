@@ -6356,7 +6356,9 @@ static void *rpt(void *this)
 	/* Terminate and cleanup app_rpt node instance */
 	ast_debug(1, "%s disconnected, cleaning up...\n", myrpt->name);
 
+	rpt_mutex_lock(&myrpt->lock);
 	myrpt->ready = 0;
+	rpt_mutex_unlock(&myrpt->lock);
 	rpt_autoservice_start(myrpt);
 	usleep(100000);
 	while (myrpt->tele.next != &myrpt->tele) {
@@ -6394,8 +6396,8 @@ static void *rpt(void *this)
 	}
 
 	rpt_mutex_lock(&myrpt->lock);
-	while (ao2_container_count(myrpt->links) != 0) {
-		/* Wait for the links to close out */
+	while (ao2_container_count(myrpt->links) != 0 || myrpt->active_link_threads > 0) {
+		/* Wait for the links and their threads to close out */
 		rpt_mutex_unlock(&myrpt->lock);
 		usleep(60000);
 		rpt_mutex_lock(&myrpt->lock);
@@ -7764,10 +7766,14 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 	/* if is not a remote */
 	if (!myrpt->remote) {
 		int reconnects = 0;
+		int res = -1;
 		struct ast_format_cap *cap;
 
 		rpt_mutex_lock(&myrpt->lock);
-		i = myrpt->xlink || (!myrpt->ready);
+		i = myrpt->xlink || (!myrpt->ready) || (myrpt->deleted != RPT_DELETED_NONE);
+		if (!i) {
+			myrpt->active_link_threads++;
+		}
 		rpt_mutex_unlock(&myrpt->lock);
 		if (i) {
 			ast_log(LOG_WARNING, "Cannot connect to node %s, system busy\n", myrpt->name);
@@ -7777,10 +7783,10 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		while ((!ast_tvzero(myrpt->lastlinktime)) && (ast_tvdiff_ms(rpt_tvnow(), myrpt->lastlinktime) < 250)) {
 			rpt_mutex_unlock(&myrpt->lock);
 			if (ast_check_hangup(chan)) {
-				return -1;
+				goto inbound_done;
 			}
 			if (ast_safe_sleep(chan, 100) == -1) {
-				return -1;
+				goto inbound_done;
 			}
 			rpt_mutex_lock(&myrpt->lock);
 		}
@@ -7789,7 +7795,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		/* look at callerid to see what node this comes from */
 		if (!ast_channel_caller(chan)->id.number.str) { /* if doesn't have caller id */
 			ast_log(LOG_WARNING, "Doesn't have callerid on %s\n", tmp);
-			return -1;
+			goto inbound_done;
 		}
 		if (phone_mode != RPT_PHONE_MODE_NONE) {
 			b1 = "0";
@@ -7806,7 +7812,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		}
 		if (!strcmp(myrpt->name, b1)) {
 			ast_log(LOG_WARNING, "Trying to link to self?\n");
-			return -1;
+			goto inbound_done;
 		}
 		for (i = 0; b1[i]; i++) {
 			if (!isdigit(b1[i]))
@@ -7833,12 +7839,12 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		/* establish call in transceive mode */
 		l = ao2_alloc(sizeof(struct rpt_link), rpt_link_destroy);
 		if (!l) {
-			return -1;
+			goto inbound_done;
 		}
 		l->linklist = ast_str_create(RPT_AST_STR_INIT_SIZE);
 		if (!l->linklist) {
 			ao2_ref(l, -1);
-			return -1;
+			goto inbound_done;
 		}
 		l->mode = MODE_TRANSCEIVE;
 		ast_copy_string(l->name, b1, MAXNODESTR);
@@ -7881,7 +7887,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		cap = ast_format_cap_alloc(AST_FORMAT_CAP_FLAG_DEFAULT);
 		if (!cap) {
 			ao2_ref(l, -1);
-			return -1;
+			goto inbound_done;
 		}
 
 		ast_format_cap_append(cap, ast_format_slin, 0);
@@ -7890,7 +7896,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		if (__rpt_request_local(l, cap, RPT_PCHAN, RPT_LINK_CHAN, "IAXLink")) {
 			ao2_ref(cap, -1);
 			ao2_ref(l, -1);
-			return -1;
+			goto inbound_done;
 		}
 
 		ao2_ref(cap, -1);
@@ -7904,14 +7910,14 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 				ast_log(LOG_WARNING, "Cannot answer channel %s\n", ast_channel_name(chan));
 				ast_hangup(l->pchan);
 				ao2_ref(l, -1);
-				return -1;
+				goto inbound_done;
 			}
 			if (l->name[0] > '9') {
 				if (ast_safe_sleep(chan, 500) == -1) {
 					ast_debug(3, "Channel %s hung up\n", ast_channel_name(chan));
 					ast_hangup(l->pchan);
 					ao2_ref(l, -1);
-					return -1;
+					goto inbound_done;
 				}
 			}
 		}
@@ -7920,7 +7926,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		if (rpt_conf_add(l->pchan, myrpt, RPT_CONF)) {
 			ast_hangup(l->pchan);
 			ao2_ref(l, -1);
-			return -1;
+			goto inbound_done;
 		}
 
 		ast_mutex_init(&l->altaudio_lock);
@@ -7944,6 +7950,19 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 
 		/* insert at end of queue */
 		rpt_mutex_lock(&myrpt->lock);
+		if (!myrpt->ready || myrpt->deleted != RPT_DELETED_NONE) {
+			rpt_mutex_unlock(&myrpt->lock);
+			if (l->altaudio_enabled) {
+				ast_mutex_lock(&l->altaudio_lock);
+				ast_slinfactory_destroy(&l->altaudio);
+				ast_mutex_unlock(&l->altaudio_lock);
+				l->altaudio_enabled = 0;
+			}
+			ast_mutex_destroy(&l->altaudio_lock);
+			ast_hangup(l->pchan);
+			ao2_ref(l, -1);
+			goto inbound_done;
+		}
 		rpt_link_add(myrpt->links, l); /* After putting the link in the link list, other threads can start using it */
 		__kickshort(myrpt);
 		myrpt->lastlinktime = rpt_tvnow();
@@ -7953,8 +7972,11 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
 		process_link_channel(myrpt, l);
 		/* call has ended, clean up */
 		ao2_ref(l, -1); /* and drop the ref we're holding */
+		res = 0;
 
-		return 0;
+inbound_done:
+		rpt_link_thread_release(myrpt);
+		return res;
 	}
 	/* well, then it is a remote */
 	rpt_mutex_lock(&myrpt->lock);

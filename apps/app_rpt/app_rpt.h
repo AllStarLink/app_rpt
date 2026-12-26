@@ -810,6 +810,7 @@ struct rpt {
 	rpt_bool reload:1;
 	rpt_bool reload_request:1;
 	enum rpt_deleted_state deleted;
+	int active_link_threads; /*!< Protected by lock; rpt() waits for 0 before teardown */
 	char xlink; /*!< cross link state of a share repeater/remote radio */
 	unsigned int statpost_seqno;
 

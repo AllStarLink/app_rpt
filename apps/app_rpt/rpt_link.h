@@ -169,6 +169,16 @@ struct rpt_connect_data {
 void *rpt_link_connect(void *data);
 
 /*!
+ * \brief Acquire a link-thread reference on \a myrpt if it is still accepting links.
+ * \retval 0 reference acquired (caller must later call rpt_link_thread_release())
+ * \retval -1 repeater is not ready or is pending deletion
+ */
+int rpt_link_thread_acquire(struct rpt *myrpt);
+
+/*! \brief Release a link-thread reference previously acquired on \a myrpt. */
+void rpt_link_thread_release(struct rpt *myrpt);
+
+/*!
  * \brief Demote retries, stop permanent and non permanent retries.
  * \param l Link to demote retries
  */

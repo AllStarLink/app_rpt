@@ -833,6 +833,28 @@ void rpt_update_links(struct rpt *myrpt)
 	ast_free(obuf);
 }
 
+int rpt_link_thread_acquire(struct rpt *myrpt)
+{
+	rpt_mutex_lock(&myrpt->lock);
+	if (!myrpt->ready || myrpt->deleted != RPT_DELETED_NONE) {
+		rpt_mutex_unlock(&myrpt->lock);
+		return -1;
+	}
+	myrpt->active_link_threads++;
+	rpt_mutex_unlock(&myrpt->lock);
+	return 0;
+}
+
+void rpt_link_thread_release(struct rpt *myrpt)
+{
+	rpt_mutex_lock(&myrpt->lock);
+	ast_assert(myrpt->active_link_threads > 0);
+	if (myrpt->active_link_threads > 0) {
+		myrpt->active_link_threads--;
+	}
+	rpt_mutex_unlock(&myrpt->lock);
+}
+
 void *rpt_link_connect(void *data)
 {
 	char *s1, *s2, *flag, *tele, *cp;
@@ -1075,6 +1097,20 @@ void *rpt_link_connect(void *data)
 	}
 
 	rpt_mutex_lock(&myrpt->lock);
+	if (!myrpt->ready || myrpt->deleted != RPT_DELETED_NONE) {
+		rpt_mutex_unlock(&myrpt->lock);
+		if (l->altaudio_enabled) {
+			ast_mutex_lock(&l->altaudio_lock);
+			ast_slinfactory_destroy(&l->altaudio);
+			ast_mutex_unlock(&l->altaudio_lock);
+			l->altaudio_enabled = 0;
+		}
+		ast_mutex_destroy(&l->altaudio_lock);
+		ast_hangup(l->chan);
+		ast_hangup(l->pchan);
+		ao2_ref(l, -1);
+		goto cleanup;
+	}
 	if (tlb_query_node_exists(node)) {
 		init_linkmode(myrpt, l, LINKMODE_TLB);
 	} else if (IS_ECHOLINK_NODE(node)) {
@@ -1107,5 +1143,6 @@ void *rpt_link_connect(void *data)
 cleanup:
 	ast_free(connect_data->digitbuf);
 	ast_free(connect_data);
+	rpt_link_thread_release(myrpt);
 	return NULL;
 }
