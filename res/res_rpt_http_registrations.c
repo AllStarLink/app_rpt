@@ -128,6 +128,7 @@ struct http_registry {
 	int family;						 /*!< family filter used to initialize the address lookup */
 	int refresh;					 /*!< How often to refresh */
 	struct ast_sockaddr us;			 /*!< Who the server thinks we are */
+	CURLcode res;					 /*!< Last curl_post() result */
 };
 
 struct http_registry_req {
@@ -335,10 +336,10 @@ static size_t curl_write_string_callback(char *contents, size_t size, size_t nme
 	return ast_str_append(buffer, 0, "%.*s", (int) (size * nmemb), contents);
 }
 
-static struct ast_str *curl_post(struct http_registry *reg, const char *url, const char *header, const char *data)
+static struct ast_str *curl_post(struct http_registry *reg, const char *url, const char *header, const char *data, CURLcode *res)
 {
 	CURL *curl;
-	CURLcode res;
+	CURLcode last_res = *res;
 	struct ast_str *str;
 	long int http_code;
 	long curl_ipresolve;
@@ -347,12 +348,14 @@ static struct ast_str *curl_post(struct http_registry *reg, const char *url, con
 
 	str = ast_str_create(RPT_INITIAL_BUFFER_SIZE);
 	if (!str) {
+		*res = CURLE_FAILED_INIT;
 		return NULL;
 	}
 
 	curl = curl_easy_init();
 	if (!curl) {
 		ast_free(str);
+		*res = CURLE_FAILED_INIT;
 		return NULL;
 	}
 
@@ -374,15 +377,17 @@ static struct ast_str *curl_post(struct http_registry *reg, const char *url, con
 	ast_mutex_unlock(&registry_state_lock);
 	curl_easy_setopt(curl, CURLOPT_IPRESOLVE, curl_ipresolve);
 
-	res = curl_easy_perform(curl);
-	if (res != CURLE_OK) {
+	*res = curl_easy_perform(curl);
+	if (*res != CURLE_OK) {
 		curl_slist_free_all(slist);
-		if (*curl_errbuf) {
-			ast_log(LOG_WARNING, "%s\n", curl_errbuf);
-		} else {
-			ast_log(LOG_WARNING, "%s\n", curl_easy_strerror(res));
+		if ((*res != last_res) && (*res != CURLE_COULDNT_CONNECT)) {
+			/* if we have a new curl error to report */
+			if (*curl_errbuf) {
+				ast_log(LOG_WARNING, "Failed to post status to '%s', %s\n", url, curl_errbuf);
+			} else {
+				ast_log(LOG_WARNING, "Failed to post status to '%s', %s\n", url, curl_easy_strerror(*res));
+			}
 		}
-		ast_log(LOG_WARNING, "Failed to curl URL '%s'\n", url);
 		curl_easy_cleanup(curl);
 		ast_free(str);
 		return NULL;
@@ -478,7 +483,7 @@ static int http_register(struct http_registry *reg)
 	}
 
 	ast_debug(2, "Making request to %s with data '%s'\n", ast_str_buffer(url), data);
-	str = curl_post(reg, ast_str_buffer(url), "Content-Type: application/json", data);
+	str = curl_post(reg, ast_str_buffer(url), "Content-Type: application/json", data, &reg->res);
 	ast_json_free(data);
 	ast_free(url);
 
