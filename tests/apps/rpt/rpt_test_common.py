@@ -109,7 +109,12 @@ class RptTestBase(TestCaseModule):
         return deferred
 
     def send_rpt_cmd(self, command, callback=None, timeout=10.0):
-        """Send ``rpt cmd ...``, retrying only not-ready / unknown-node errors."""
+        """Send ``rpt cmd ...``, retrying pre-queue node rejections.
+
+        Retries only ``is not ready``, ``Unknown node number``, and
+        ``is busy`` rejections. All three occur before ``cmdAction`` is
+        queued, so retrying cannot duplicate an accepted command.
+        """
         deadline = reactor.seconds() + timeout
 
         def _attempt():
@@ -118,9 +123,11 @@ class RptTestBase(TestCaseModule):
 
             def _on_resp(output, response):
                 text = output.strip()
-                if ('is not ready' in text or 'Unknown node number' in text):
+                if ('is not ready' in text or
+                        'Unknown node number' in text or
+                        'is busy' in text):
                     if reactor.seconds() >= deadline:
-                        self.fail('Timed out waiting for node ready on %r: %s'
+                        self.fail('Timed out waiting for node to accept %r: %s'
                                   % (command, text))
                         return
                     self.call_later(0.1, _attempt)
