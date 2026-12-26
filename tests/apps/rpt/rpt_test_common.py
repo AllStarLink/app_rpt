@@ -22,6 +22,16 @@ def parse_rpt_variables(output):
     return variables
 
 
+def parse_rpt_stats(output):
+    """Parse ``rpt stats <node>`` dotted key/value lines into a dict."""
+    stats = {}
+    for line in output.splitlines():
+        if '.: ' in line:
+            key, val = line.split('.: ', 1)
+            stats[key.rstrip('.').strip()] = val.strip()
+    return stats
+
+
 def parse_lstats(output):
     """Parse ``rpt lstats <node>`` CLI output into a dict keyed by node."""
     links = {}
@@ -143,6 +153,35 @@ class RptTestBase(TestCaseModule):
             self.send_cli(command, _on_resp)
 
         _attempt()
+
+    def wait_for_stats(self, node, expected, description, callback,
+                       timeout=10.0, interval=0.1):
+        """Poll ``rpt stats <node>`` until all expected key/value pairs match."""
+        deadline = reactor.seconds() + timeout
+        last_seen = {}
+
+        def _poll():
+            if self._stopping:
+                return
+
+            def _on_resp(output, _response):
+                nonlocal last_seen
+                actual = parse_rpt_stats(output)
+                last_seen = actual
+                if all(actual.get(k) == v for k, v in expected.items()):
+                    callback(actual)
+                    return
+                if reactor.seconds() >= deadline:
+                    self.fail('%s: timed out waiting for stats %r '
+                              '(last seen: %r)' %
+                              (description, expected,
+                               {k: last_seen.get(k) for k in expected}))
+                    return
+                self.call_later(interval, _poll)
+
+            self.send_cli('rpt stats %s' % node, _on_resp)
+
+        _poll()
 
     def get_rpt_vars(self, node, callback):
         """Fetch and parse ``rpt show variables <node>``."""
