@@ -803,6 +803,7 @@ struct rpt {
 	ast_mutex_t lock;
 	ast_mutex_t remlock;
 	ast_mutex_t statpost_lock;
+	ast_mutex_t update_links_lock;
 	/*! \brief Per-node TOTP authentication state (opaque, see rpt_auth.c). */
 	struct rpt_auth_state *auth;
 	struct ast_config *cfg;
