@@ -1,4 +1,4 @@
-"""Shared helpers for the app_rpt ilink test suite."""
+"""Shared helpers for the app_rpt Asterisk testsuite tests."""
 
 import logging
 import os
@@ -46,8 +46,8 @@ def parse_lstats(output):
     return links
 
 
-class IlinkTestBase(TestCaseModule):
-    """Base TestCaseModule for asynchronous AMI-driven ilink tests."""
+class RptTestBase(TestCaseModule):
+    """Base TestCaseModule for asynchronous AMI-driven app_rpt tests."""
 
     def __init__(self, test_path='', test_config=None):
         super().__init__(test_path, test_config)
@@ -109,7 +109,12 @@ class IlinkTestBase(TestCaseModule):
         return deferred
 
     def send_rpt_cmd(self, command, callback=None, timeout=10.0):
-        """Send ``rpt cmd ...``, retrying only not-ready / unknown-node errors."""
+        """Send ``rpt cmd ...``, retrying pre-queue node rejections.
+
+        Retries only ``is not ready``, ``Unknown node number``, and
+        ``is busy`` rejections. All three occur before ``cmdAction`` is
+        queued, so retrying cannot duplicate an accepted command.
+        """
         deadline = reactor.seconds() + timeout
 
         def _attempt():
@@ -118,9 +123,11 @@ class IlinkTestBase(TestCaseModule):
 
             def _on_resp(output, response):
                 text = output.strip()
-                if ('is not ready' in text or 'Unknown node number' in text):
+                if ('is not ready' in text or
+                        'Unknown node number' in text or
+                        'is busy' in text):
                     if reactor.seconds() >= deadline:
-                        self.fail('Timed out waiting for node ready on %r: %s'
+                        self.fail('Timed out waiting for node to accept %r: %s'
                                   % (command, text))
                         return
                     self.call_later(0.1, _attempt)
@@ -239,6 +246,63 @@ class IlinkTestBase(TestCaseModule):
             self.call_later(interval, _poll)
 
         _poll()
+
+    def wait_for_telemetry_mode(self, mode, description, callback,
+                                start_offset=0, timeout=10.0):
+        """Wait for ``rpt_telemetry()`` entry tracepoint for ``mode``."""
+        pattern = r'Tracepoint rpt_telemetry\(\) entered mode=%s\b' % re.escape(mode)
+        self.wait_for_log(
+            pattern, description, callback,
+            start_offset=start_offset, timeout=timeout)
+
+    def wait_for_link_text(self, payload_pattern, description, callback,
+                           start_offset=0, timeout=10.0, flags=0):
+        """Wait for ``Received text over link: '<payload_pattern>'``."""
+        pattern = r"Received text over link: '%s'" % payload_pattern
+        self.wait_for_log(
+            pattern, description, callback,
+            start_offset=start_offset, timeout=timeout, flags=flags)
+
+    def expect_log_absent(self, forbidden, description, callback,
+                          start_offset=0, delay=0.4, use_regex=False):
+        """Wait ``delay`` seconds and fail if any forbidden pattern appears."""
+        patterns = [forbidden] if isinstance(forbidden, str) else list(forbidden)
+
+        def _check():
+            chunk = self.read_full_log()[start_offset:]
+            for pat in patterns:
+                found = re.search(pat, chunk) if use_regex else (pat in chunk)
+                if found:
+                    self.fail('%s: unexpected log match %r' % (description, pat))
+                    return
+            callback()
+
+        self.call_later(delay, _check)
+
+    def connect_links(self, node, links, callback, timeout=10.0):
+        """Connect ``node`` to each ``(ilink_cmd, peer)`` sequentially.
+
+        Waits for each peer to reach ``ESTABLISHED`` in ``rpt lstats <node>``
+        before issuing the next command so ``cmdAction`` is never busy.
+        """
+        remaining = list(links)
+
+        def _next():
+            if not remaining:
+                callback()
+                return
+            ilink_cmd, peer = remaining.pop(0)
+            self.send_rpt_cmd(
+                'rpt cmd %s ilink %s %s' % (node, ilink_cmd, peer),
+                lambda _o: self.wait_for_lstats(
+                    node,
+                    lambda l: l.get(peer, {}).get('state') == 'ESTABLISHED',
+                    'connect %s->%s' % (node, peer),
+                    lambda _l: _next(),
+                    timeout=timeout),
+                timeout=timeout)
+
+        _next()
 
     def wait_for_ready(self, nodes, callback, timeout=10.0):
         """Wait until every node in ``nodes`` accepts ``rpt show variables``."""

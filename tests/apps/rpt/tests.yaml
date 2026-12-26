@@ -12,3 +12,5 @@ tests:
     - test: 'ilink_cmd_mode'
     - test: 'ilink_status_and_telemetry'
     - test: 'ilink_misc'
+    - test: 'status_telemetry'
+    - test: 'status_local_and_guards'

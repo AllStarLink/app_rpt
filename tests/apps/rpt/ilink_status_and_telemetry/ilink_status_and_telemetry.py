@@ -2,12 +2,11 @@
 
 import logging
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ilink_common import IlinkTestBase  # noqa: E402
+from rpt_test_common import RptTestBase  # noqa: E402
 
 
 LOGGER = logging.getLogger(__name__)
@@ -19,7 +18,7 @@ def _status_nodes(payload):
     return set(parts[3:]) if len(parts) > 3 else set()
 
 
-class IlinkStatusAndTelemetryTest(IlinkTestBase):
+class IlinkStatusAndTelemetryTest(RptTestBase):
     """Verify ilink 5, ilink 15, and ilink 7 telemetry payloads."""
 
     def start(self, ami):
@@ -27,41 +26,29 @@ class IlinkStatusAndTelemetryTest(IlinkTestBase):
 
     def _connect_topology(self):
         # 456 connects to 123 (T), 789 (R), and 654 (local monitor L).
-        # Wait for each link to establish so cmdAction is never busy.
-        self.send_rpt_cmd('rpt cmd 456 ilink 3 123', lambda _o:
-            self.wait_for_lstats(
-                '456', lambda l: l.get('123', {}).get('state') == 'ESTABLISHED',
-                'connect 456->123',
-                lambda _l1: self.send_rpt_cmd('rpt cmd 456 ilink 2 789', lambda _o2:
-                    self.wait_for_lstats(
-                        '456', lambda l: l.get('789', {}).get('state') == 'ESTABLISHED',
-                        'connect 456->789',
-                        lambda _l2: self.send_rpt_cmd('rpt cmd 456 ilink 18 654', lambda _o3:
-                            self._wait_topology_ready())))))
-
-    def _wait_topology_ready(self):
-        self.wait_for_lstats(
-            '456',
-            lambda links: (
-                links.get('123', {}).get('state') == 'ESTABLISHED' and
-                links.get('789', {}).get('state') == 'ESTABLISHED' and
-                links.get('654', {}).get('state') == 'ESTABLISHED'),
-            '456 topology lstats',
-            lambda _l: self.wait_for_log(
+        self.connect_links(
+            '456', ((3, '123'), (2, '789'), (18, '654')),
+            lambda: self.wait_for_log(
                 r'node 123 received node list L R789 from node 456',
                 '123 receives transitive link R789 from 456',
                 lambda _m: self._step_ilink5_456(),
                 timeout=15.0))
 
-    def _step_ilink5_456(self):
+    def _expect_status(self, node, ilink_cmd, mode, label, check_fn):
         offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 456 ilink 5', lambda _o:
-            self.wait_for_log(
-                r"mode=STATUS\b.*?Received text over link: 'T 456 (STATUS,456,[^']+)'",
-                'ilink 5 on 456',
-                lambda m: self._check_ilink5_456(m.group(1)),
-                start_offset=offset,
-                flags=re.DOTALL))
+        self.send_rpt_cmd('rpt cmd %s ilink %s' % (node, ilink_cmd), lambda _o:
+            self.wait_for_telemetry_mode(
+                mode, label + ' mode=' + mode,
+                lambda m: self.wait_for_link_text(
+                    r'T %s (STATUS,%s,[^\']+)' % (node, node),
+                    label,
+                    lambda m2: check_fn(m2.group(1)),
+                    start_offset=offset + m.end()),
+                start_offset=offset))
+
+    def _step_ilink5_456(self):
+        self._expect_status('456', 5, 'STATUS', 'ilink 5 on 456',
+                            self._check_ilink5_456)
 
     def _check_ilink5_456(self, payload):
         nodes = _status_nodes(payload)
@@ -74,14 +61,8 @@ class IlinkStatusAndTelemetryTest(IlinkTestBase):
         self._step_ilink15_456()
 
     def _step_ilink15_456(self):
-        offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 456 ilink 15', lambda _o:
-            self.wait_for_log(
-                r"mode=FULLSTATUS\b.*?Received text over link: 'T 456 (STATUS,456,[^']+)'",
-                'ilink 15 on 456',
-                lambda m: self._check_ilink15_456(m.group(1)),
-                start_offset=offset,
-                flags=re.DOTALL))
+        self._expect_status('456', 15, 'FULLSTATUS', 'ilink 15 on 456',
+                            self._check_ilink15_456)
 
     def _check_ilink15_456(self, payload):
         nodes = _status_nodes(payload)
@@ -94,14 +75,8 @@ class IlinkStatusAndTelemetryTest(IlinkTestBase):
         self._step_ilink5_123()
 
     def _step_ilink5_123(self):
-        offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 123 ilink 5', lambda _o:
-            self.wait_for_log(
-                r"mode=STATUS\b.*?Received text over link: 'T 123 (STATUS,123,[^']+)'",
-                'ilink 5 on 123 (adjacent only)',
-                lambda m: self._check_ilink5_123(m.group(1)),
-                start_offset=offset,
-                flags=re.DOTALL))
+        self._expect_status('123', 5, 'STATUS', 'ilink 5 on 123 (adjacent only)',
+                            self._check_ilink5_123)
 
     def _check_ilink5_123(self, payload):
         nodes = _status_nodes(payload)
@@ -114,14 +89,8 @@ class IlinkStatusAndTelemetryTest(IlinkTestBase):
         self._step_ilink15_123()
 
     def _step_ilink15_123(self):
-        offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 123 ilink 15', lambda _o:
-            self.wait_for_log(
-                r"mode=FULLSTATUS\b.*?Received text over link: 'T 123 (STATUS,123,[^']+)'",
-                'ilink 15 on 123 (full transitive)',
-                lambda m: self._check_ilink15_123(m.group(1)),
-                start_offset=offset,
-                flags=re.DOTALL))
+        self._expect_status('123', 15, 'FULLSTATUS', 'ilink 15 on 123 (full transitive)',
+                            self._check_ilink15_123)
 
     def _check_ilink15_123(self, payload):
         nodes = _status_nodes(payload)
@@ -159,8 +128,8 @@ class IlinkStatusAndTelemetryTest(IlinkTestBase):
     def _send_ilink7(self):
         offset = len(self.read_full_log())
         self.send_rpt_cmd('rpt cmd 456 ilink 7', lambda _o:
-            self.wait_for_log(
-                r"Received text over link: 'T 456 LASTNODEKEY,123'",
+            self.wait_for_link_text(
+                'T 456 LASTNODEKEY,123',
                 'ilink 7 LASTNODEKEY,123',
                 lambda _m: (LOGGER.info('ilink 7 passed: LASTNODEKEY,123'),
                             self.pass_test()),
