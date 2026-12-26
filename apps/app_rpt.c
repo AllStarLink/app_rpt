@@ -1296,6 +1296,7 @@ static void startoutstream(struct rpt *myrpt)
 	if (myrpt->outstreampid == -1) {
 		ast_log(LOG_ERROR, "fork() failed: %s\n", strerror(errno));
 		ast_free(str);
+		myrpt->outstreampid = 0; /* So the master thread tries again */
 		close(myrpt->outstreampipe[0]);
 		close(myrpt->outstreampipe[1]);
 		myrpt->outstreampipe[0] = -1;
