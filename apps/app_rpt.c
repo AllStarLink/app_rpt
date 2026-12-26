@@ -1274,7 +1274,6 @@ static void startoutstream(struct rpt *myrpt)
 		return;
 	} else if (myrpt->outstreampipe[1] != -1) {
 		ast_log(LOG_ERROR, "Outstream pipe already exists? (fd %d)\n", myrpt->outstreampipe[1]);
-		ast_free(str);
 		close(myrpt->outstreampipe[1]);
 		myrpt->outstreampipe[1] = -1;
 		myrpt->outstreamlasterror = 0;
