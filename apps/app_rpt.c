@@ -6583,6 +6583,7 @@ static int load_config(int reload)
 			ast_mutex_destroy(&rpt_vars[n].lock);
 			ast_mutex_destroy(&rpt_vars[n].remlock);
 			ast_mutex_destroy(&rpt_vars[n].statpost_lock);
+			ast_mutex_destroy(&rpt_vars[n].update_links_lock);
 			if (rpt_vars[n].rxchanname) {
 				ast_free(rpt_vars[n].rxchanname);
 			}
@@ -6641,6 +6642,7 @@ static int load_config(int reload)
 		ast_mutex_init(&rpt_vars[n].lock);
 		ast_mutex_init(&rpt_vars[n].remlock);
 		ast_mutex_init(&rpt_vars[n].statpost_lock);
+		ast_mutex_init(&rpt_vars[n].update_links_lock);
 		rpt_vars[n].tele.next = &rpt_vars[n].tele;
 		rpt_vars[n].tele.prev = &rpt_vars[n].tele;
 		rpt_vars[n].rpt_thread = AST_PTHREADT_NULL;
@@ -8698,6 +8700,7 @@ static int unload_module(void)
 		ast_mutex_destroy(&rpt_vars[i].lock);
 		ast_mutex_destroy(&rpt_vars[i].remlock);
 		ast_mutex_destroy(&rpt_vars[i].statpost_lock);
+		ast_mutex_destroy(&rpt_vars[i].update_links_lock);
 		if (rpt_vars[i].rxchanname) {
 			ast_free(rpt_vars[i].rxchanname);
 			rpt_vars[i].rxchanname = NULL;

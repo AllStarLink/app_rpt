@@ -758,65 +758,78 @@ void __kickshort(struct rpt *myrpt)
 
 void rpt_update_links(struct rpt *myrpt)
 {
-	struct ast_str *buf, *obuf;
+	struct ast_str *alink_buf, *link_buf, *obuf;
 	struct ast_channel *chan;
-	int n;
+	int nalinks, nlinks;
 
-	buf = ast_str_create(RPT_AST_STR_INIT_SIZE);
-	if (!buf) {
+	alink_buf = ast_str_create(RPT_AST_STR_INIT_SIZE);
+	if (!alink_buf) {
+		return;
+	}
+	link_buf = ast_str_create(RPT_AST_STR_INIT_SIZE);
+	if (!link_buf) {
+		ast_free(alink_buf);
 		return;
 	}
 	obuf = ast_str_create(RPT_AST_STR_INIT_SIZE);
 	if (!obuf) {
-		ast_free(buf);
+		ast_free(alink_buf);
+		ast_free(link_buf);
 		return;
 	}
 
+	/* Serialize snapshots and channel var updates so concurrent link threads
+	 * cannot overwrite newer RPT_ALINKS/RPT_LINKS values with stale ones. */
+	ast_mutex_lock(&myrpt->update_links_lock);
 	rpt_mutex_lock(&myrpt->lock);
-	n = __mklinklist(myrpt, NULL, &buf, USE_FORMAT_RPT_ALINK);
-	/* parse em */
-	if (n) {
-		ast_str_set(&obuf, 0, "%d,%s", n, ast_str_buffer(buf));
-	} else {
-		ast_str_set(&obuf, 0, "0");
-	}
-
 	if (!myrpt->rxchannel) {
-		ast_free(buf);
-		ast_free(obuf);
 		rpt_mutex_unlock(&myrpt->lock);
+		ast_mutex_unlock(&myrpt->update_links_lock);
+		ast_free(alink_buf);
+		ast_free(link_buf);
+		ast_free(obuf);
 		return;
 	}
-
+	nalinks = __mklinklist(myrpt, NULL, &alink_buf, USE_FORMAT_RPT_ALINK);
+	nlinks = __mklinklist(myrpt, NULL, &link_buf, USE_FORMAT_RPT_LINK);
 	chan = ast_channel_ref(myrpt->rxchannel);
 	rpt_mutex_unlock(&myrpt->lock);
 	if (!chan) {
-		ast_free(buf);
+		ast_mutex_unlock(&myrpt->update_links_lock);
+		ast_free(alink_buf);
+		ast_free(link_buf);
 		ast_free(obuf);
 		return;
 	}
 
+	if (nalinks) {
+		ast_str_set(&obuf, 0, "%d,%s", nalinks, ast_str_buffer(alink_buf));
+	} else {
+		ast_str_set(&obuf, 0, "0");
+	}
 	pbx_builtin_setvar_helper(chan, "RPT_ALINKS", ast_str_buffer(obuf));
 	rpt_manager_trigger(myrpt, chan, "RPT_ALINKS", ast_str_buffer(obuf));
-	ast_str_set(&obuf, 0, "%d", n);
+	ast_str_set(&obuf, 0, "%d", nalinks);
 	pbx_builtin_setvar_helper(chan, "RPT_NUMALINKS", ast_str_buffer(obuf));
 	rpt_manager_trigger(myrpt, chan, "RPT_NUMALINKS", ast_str_buffer(obuf));
-	ast_str_reset(buf);
-	rpt_mutex_lock(&myrpt->lock);
-	n = __mklinklist(myrpt, NULL, &buf, USE_FORMAT_RPT_LINK);
-	rpt_mutex_unlock(&myrpt->lock);
-	if (n) {
-		ast_str_set(&obuf, 0, "%d,%s", n, ast_str_buffer(buf));
+
+	if (nlinks) {
+		ast_str_set(&obuf, 0, "%d,%s", nlinks, ast_str_buffer(link_buf));
+	} else {
+		ast_str_set(&obuf, 0, "0");
 	}
 	pbx_builtin_setvar_helper(chan, "RPT_LINKS", ast_str_buffer(obuf));
 	rpt_manager_trigger(myrpt, chan, "RPT_LINKS", ast_str_buffer(obuf));
-	ast_str_set(&obuf, 0, "%d", n);
+	ast_str_set(&obuf, 0, "%d", nlinks);
 	pbx_builtin_setvar_helper(chan, "RPT_NUMLINKS", ast_str_buffer(obuf));
 	rpt_manager_trigger(myrpt, chan, "RPT_NUMLINKS", ast_str_buffer(obuf));
+	ast_mutex_unlock(&myrpt->update_links_lock);
+
 	rpt_event_process(myrpt, chan);
 	ast_channel_unref(chan);
 
-	ast_free(buf);
+	ast_free(alink_buf);
+	ast_free(link_buf);
 	ast_free(obuf);
 }
 
