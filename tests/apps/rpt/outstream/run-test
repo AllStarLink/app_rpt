@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Test startoutstream() in app_rpt: success and every failure path.
+
+Each scenario has its own Asterisk instance, so a crash in one of them does
+not hide the result of the others. See outstream_shim.c for how the failures
+are made.
+"""
+
+import logging
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+from twisted.internet import defer, reactor, threads
+
+sys.path.append("lib/python")
+
+from asterisk.test_case import TestCase
+
+LOGGER = logging.getLogger(__name__)
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# The app_rpt master thread checks the outstream command every 2 seconds.
+TWO_PASSES = 5
+TIMEOUT = 20
+
+COMMAND = "/bin/sh,-c,exec /bin/cat,outstream"
+# The shim recognizes the copy of this command by its size.
+LONG_COMMAND = COMMAND + "x" * 4000
+
+PIPE_EXISTS = "Outstream pipe already exists?"
+DISABLED = "appears to be broken, disabling"
+
+RPT_CONF = """[general]
+node_lookup_method = file
+
+[nodes]
+1999 = radio@127.0.0.1/1999,NONE
+
+[1999]
+rxchannel = Local/pseudo
+duplex = 2
+%s
+"""
+
+
+class Instance:
+    """One Asterisk instance with one node"""
+
+    def __init__(self, asterisk):
+        self.asterisk = asterisk
+        self.etc = asterisk.get_path("astetcdir")
+        self.set_command(None)
+
+    def set_command(self, command):
+        """Set outstreamcmd, or leave it out for None"""
+        setting = "" if command is None else "outstreamcmd = %s" % command
+        # The installed rpt.conf can be a link to the system's own file.
+        # Replace it, do not write to it.
+        self.write_file("rpt.conf", RPT_CONF % setting)
+
+    def write_file(self, name, text):
+        path = os.path.join(self.etc, name)
+        with open(path + ".tmp", "w") as new_file:
+            new_file.write(text)
+        os.replace(path + ".tmp", path)
+
+    def set_fault(self, name):
+        """Choose the call that fails from now on. None means no failure."""
+        self.write_file("outstream_fault", name or "none")
+
+    def events(self, name):
+        """Return the values the shim recorded for an event"""
+        try:
+            with open(os.path.join(self.etc, "outstream_events")) as events:
+                lines = [line.split() for line in events]
+        except FileNotFoundError:
+            return []
+        return [int(value) for _, event, value in lines if event == name]
+
+    def log_count(self, text):
+        """Count the lines with this text in the Asterisk log"""
+        path = self.asterisk.get_path("astlogdir", "messages.txt")
+        with open(path, errors="replace") as log:
+            return sum(text in line for line in log)
+
+    def cli(self, command):
+        conf = os.path.join(self.etc, "asterisk.conf")
+        return subprocess.run(
+            [self.asterisk.ast_binary, "-C", conf, "-rx", command],
+            capture_output=True, text=True, errors="replace", timeout=10,
+        ).stdout
+
+    def check_running(self):
+        """Fail if Asterisk crashed or restarted"""
+        pid = self.asterisk.process.pid
+        if pid is None or not is_running(pid):
+            raise AssertionError("Asterisk crashed")
+
+    def wait_for(self, condition, description):
+        deadline = time.monotonic() + TIMEOUT
+        while not condition():
+            self.check_running()
+            if time.monotonic() > deadline:
+                raise AssertionError("Timed out waiting for: " + description)
+            time.sleep(0.1)
+
+    def open_pipe_ends(self):
+        """Count the ends of outstream pipes that Asterisk holds open"""
+        pipes = ["pipe:[%d]" % inode for inode in self.events("opened")]
+        proc = "/proc/%d" % self.asterisk.process.pid
+        ends = {"read": 0, "write": 0}
+        for fd in os.listdir(proc + "/fd"):
+            try:
+                if os.readlink("%s/fd/%s" % (proc, fd)) not in pipes:
+                    continue
+                with open("%s/fdinfo/%s" % (proc, fd)) as info:
+                    flags = int(re.search(r"flags:\s+(\d+)", info.read())[1], 8)
+            except FileNotFoundError:
+                continue
+            ends["write" if flags & os.O_WRONLY else "read"] += 1
+        return ends
+
+    def check_resources(self, write_ends):
+        """Check for leaked memory and pipes
+
+        write_ends is the number of open write ends to expect. Asterisk
+        never needs the read end after startoutstream() returns.
+        """
+        self.check_running()
+        allocations = self.cli("memory show allocations app_rpt.c")
+        if "bytes allocated" in allocations:
+            leaks = allocations.count("startoutstream() line")
+            if leaks:
+                raise AssertionError("%d memory allocations leaked" % leaks)
+        else:
+            LOGGER.warning("No MALLOC_DEBUG in this build. Memory not checked.")
+        expected = {"read": 0, "write": write_ends}
+        ends = self.open_pipe_ends()
+        if ends != expected:
+            raise AssertionError(
+                "Open pipe ends are %s, expected %s" % (ends, expected))
+        self.check_running()
+
+    def check_streaming(self):
+        """Wait until the command runs, and check how it was started"""
+        def command_runs():
+            children = self.events("forked")
+            return children and command_line(children[-1])[:1] == ["/bin/cat"]
+
+        self.wait_for(command_runs, "the outstream command to run")
+        self.check_resources(write_ends=1)
+        child = "/proc/%d/fd" % self.events("forked")[-1]
+        files = {fd: os.readlink(os.path.join(child, fd))
+                 for fd in os.listdir(child)}
+        expected = {"0": "pipe:[%d]" % self.events("opened")[-1],
+                    "1": "/dev/null", "2": "/dev/null"}
+        if files != expected:
+            raise AssertionError(
+                "Command has files %s, expected %s" % (files, expected))
+
+
+def is_running(pid):
+    """Check for a process, not counting a zombie"""
+    try:
+        with open("/proc/%d/stat" % pid) as stat:
+            return stat.read().rsplit(")", 1)[1].split()[0] not in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def command_line(pid):
+    try:
+        with open("/proc/%d/cmdline" % pid) as cmdline:
+            return cmdline.read().split("\0")
+    except (FileNotFoundError, ProcessLookupError):
+        return []
+
+
+def success(instance, fault):
+    """The command starts at the first attempt"""
+    instance.check_streaming()
+    if len(instance.events("forked")) != 1:
+        raise AssertionError("The command was started more than once")
+
+
+def no_command(instance, fault):
+    """Without outstreamcmd nothing is started"""
+    time.sleep(TWO_PASSES)
+    if instance.events("opened") or instance.events("forked"):
+        raise AssertionError("An outstream was started without a command")
+    instance.check_resources(write_ends=0)
+
+
+def empty_command(instance, fault):
+    """An empty command is rejected before a pipe is opened"""
+    instance.wait_for(
+        lambda: instance.log_count("Could not parse string") >= 2,
+        "two parse errors")
+    if instance.events("opened"):
+        raise AssertionError("A pipe was opened for an empty command")
+    instance.check_resources(write_ends=0)
+
+
+def parent_failure(instance, fault):
+    """A call fails in Asterisk. The start is retried and then succeeds."""
+    instance.wait_for(lambda: len(instance.events(fault)) >= 3,
+                      "three attempts with %s failing" % fault)
+    instance.check_resources(write_ends=0)
+    instance.set_fault(None)
+    instance.check_streaming()
+    if instance.log_count(PIPE_EXISTS):
+        raise AssertionError("A failed attempt left its pipe behind")
+
+
+def child_failure(instance, fault):
+    """The child cannot run the command. It exits and Asterisk goes on."""
+    instance.wait_for(lambda: instance.log_count(DISABLED),
+                      "the command to be disabled")
+    if fault and not instance.events(fault):
+        raise AssertionError("%s did not fail" % fault)
+    for child in instance.events("forked"):
+        instance.wait_for(lambda: not is_running(child), "the child to exit")
+    # The write end stays open until the next start.
+    instance.check_resources(write_ends=1)
+
+
+def pipe_exists(instance, fault):
+    """The command stops, is disabled, and is enabled again by a reload"""
+    instance.check_streaming()
+    os.kill(instance.events("forked")[-1], 15)
+    instance.wait_for(
+        lambda: instance.log_count(DISABLED) or instance.log_count(PIPE_EXISTS),
+        "the command to be disabled")
+    if not instance.log_count(PIPE_EXISTS):
+        instance.cli("module reload app_rpt.so")
+    instance.wait_for(lambda: instance.log_count(PIPE_EXISTS),
+                      "the old pipe to be found")
+    instance.wait_for(lambda: len(instance.events("forked")) >= 2,
+                      "the command to start again")
+    instance.check_streaming()
+
+
+def run_scenario(instance, scenario, command, fault):
+    """Set the command after Asterisk has started, then run the scenario
+
+    A crash during startup would stop the whole test without a clear report.
+    """
+    instance.set_fault(fault)
+    instance.set_command(command)
+    instance.cli("module reload app_rpt.so")
+    scenario(instance, fault)
+
+
+# name, scenario, outstreamcmd, call that fails
+SCENARIOS = [
+    ("success", success, COMMAND, None),
+    ("no command", no_command, None, None),
+    ("empty command", empty_command, "", None),
+    ("strdup fails", parent_failure, LONG_COMMAND, "strdup"),
+    ("pipe already open", pipe_exists, COMMAND, None),
+    ("pipe fails", parent_failure, COMMAND, "pipe"),
+    ("fcntl fails", parent_failure, COMMAND, "fcntl"),
+    ("fork fails", parent_failure, COMMAND, "fork"),
+    ("dup2 stdin fails", child_failure, COMMAND, "dup2_stdin"),
+    ("dup2 stdout fails", child_failure, COMMAND, "dup2_stdout"),
+    ("dup2 stderr fails", child_failure, COMMAND, "dup2_stderr"),
+    ("exec fails", child_failure, "/nonexistent/outstream", None),
+]
+
+
+class OutstreamTest(TestCase):
+    def __init__(self):
+        super().__init__()
+        self.reactor_timeout = 90
+        self.create_asterisk(count=len(SCENARIOS))
+        self.instances = []
+        for asterisk in self.ast:
+            asterisk.install_configs(os.path.join(TEST_DIR, "configs/common"))
+            self.instances.append(Instance(asterisk))
+
+    def run(self):
+        super().run()
+        deferreds = [
+            threads.deferToThread(run_scenario, instance, *scenario[1:])
+            for instance, scenario in zip(self.instances, SCENARIOS)
+        ]
+        defer.DeferredList(deferreds, consumeErrors=True).addCallback(
+            self.report)
+
+    def report(self, results):
+        for (name, _, _, _), (passed, value) in zip(SCENARIOS, results):
+            if passed:
+                LOGGER.info("PASS: %s", name)
+            else:
+                LOGGER.error("FAIL: %s: %s", name, value.getErrorMessage())
+        self.set_passed(all(passed for passed, _ in results))
+        self.stop_reactor()
+
+
+def main():
+    reactor.suggestThreadPoolSize(len(SCENARIOS))
+    with tempfile.TemporaryDirectory() as build_dir:
+        shim = os.path.join(build_dir, "outstream_shim.so")
+        subprocess.run(
+            ["gcc", "-shared", "-fPIC", "-Wall",
+             os.path.join(TEST_DIR, "outstream_shim.c"), "-o", shim],
+            check=True)
+        os.environ["LD_PRELOAD"] = shim
+        test = OutstreamTest()
+        reactor.run()
+    return 0 if test.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

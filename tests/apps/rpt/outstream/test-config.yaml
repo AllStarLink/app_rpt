@@ -1,0 +1,25 @@
+testinfo:
+    summary: 'Test starting the outstream command and every way it can fail'
+    description: |
+        'Start one Asterisk instance for each path through startoutstream().
+        An LD_PRELOAD shim makes the chosen system call fail inside
+        startoutstream() only. For each path, verify that Asterisk keeps
+        running, that no memory or file descriptor is left behind, and that
+        the stream starts once the failure has gone away. One instance stops
+        the running command and reloads app_rpt, so that startoutstream()
+        finds the old pipe still open.'
+
+properties:
+    tags:
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - app: 'gcc'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
