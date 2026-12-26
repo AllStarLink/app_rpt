@@ -489,6 +489,7 @@ enum rpt_function_response function_ilink(struct rpt *myrpt, char *param, char *
 				((command_source == SOURCE_PHONE) || (command_source == SOURCE_ALT) || (command_source == SOURCE_DPHONE)))) {
 			do_dtmf_local(myrpt, remdtmfstr[myatoi(param) - 200]);
 		}
+		return DC_COMPLETEQUIET;
 	default:
 		return DC_ERROR;
 	}
