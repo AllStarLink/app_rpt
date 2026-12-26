@@ -1,0 +1,48 @@
+name: "Normalize PR description"
+
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  move-preamble:
+    name: "Move preamble under PR Description"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const body = (pr.body || '').replace(/\r\n/g, '\n');
+
+            const headerRegex = /^(#{1,6}\s+PR Description[ \t]*)$/m;
+            const match = headerRegex.exec(body);
+            if (!match) {
+              core.info('No "PR Description" heading found; skipping.');
+              return;
+            }
+
+            const before = body.slice(0, match.index).trim();
+            // Skip if nothing (or only HTML comments) precedes the header.
+            const beforeWithoutComments = before.replace(/<!--[\s\S]*?-->/g, '').trim();
+            if (!beforeWithoutComments) {
+              core.info('No text above "PR Description"; skipping.');
+              return;
+            }
+
+            const header = match[1];
+            const after = body.slice(match.index + match[0].length).replace(/^\n+/, '');
+            const newBody = after
+              ? `${header}\n\n${before}\n\n${after}`
+              : `${header}\n\n${before}\n`;
+
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              body: newBody,
+            });
+            core.info(`Moved preamble under "${header}" on PR #${pr.number}.`);
