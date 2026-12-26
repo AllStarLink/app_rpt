@@ -122,6 +122,7 @@ static int register_interval;
 struct http_registry {
 	struct http_registry_req *req;	 /*!< http_registry_req we belong to; NULL if not configured */
 	char registered;				 /*!< Registered==1 */
+	char attempted;					 /*!< at least one registration attempt completed */
 	char started;					 /*!< address resolved or DNS manager initialized */
 	struct ast_dnsmgr_entry *dnsmgr; /*!< DNS refresh manager */
 	struct ast_sockaddr addr;		 /*!< Who we connect to for registration purposes */
@@ -531,6 +532,7 @@ done:
 		}
 	}
 	reg->registered = registered;
+	reg->attempted = 1;
 	ast_mutex_unlock(&registry_state_lock);
 	return registered ? 0 : -1;
 }
@@ -700,27 +702,38 @@ static void *do_refresh(void *varg)
 	return NULL;
 }
 
-#define FORMAT2 "%-47.47s  %-10.10s  %-47.47s %8.8s %s\n"
-#define FORMAT "%-47.47s  %-10.10s  %-47.47s %8d %s\n"
+#define FORMAT2 "%-47s  %-10.10s  %-47.47s %8.8s %s\n"
+#define FORMAT "%-47s  %-10.10s  %-47.47s %8d %s\n"
 
 /*! \brief Based on iax2_show_registry from chan_iax2 */
 static int handle_show_registrations_one(struct ast_cli_args *a, struct http_registry *reg)
 {
-	char host[AST_SOCKADDR_BUFLEN];
+	char host[MAXHOSTNAMELEN + sizeof(":65535")];
 	char perceived[AST_SOCKADDR_BUFLEN];
-	int refresh, registered;
+	const char *state;
+	int refresh;
 
 	ast_mutex_lock(&registry_state_lock);
-	if (!HTTP_REGISTRY_READY(reg)) {
+	if (!reg->req) {
 		ast_mutex_unlock(&registry_state_lock);
 		return 0;
 	}
-	ast_copy_string(host, ast_sockaddr_stringify(&reg->addr), sizeof(host));
+	if (!reg->started || ast_sockaddr_isnull(&reg->addr)) {
+		snprintf(host, sizeof(host), "%s:%d", reg->req->hostname, reg->req->hostport ? reg->req->hostport : 443);
+	} else {
+		ast_copy_string(host, ast_sockaddr_stringify(&reg->addr), sizeof(host));
+	}
 	snprintf(perceived, sizeof(perceived), "%s", ast_sockaddr_isnull(&reg->us) ? "<Unregistered>" : ast_sockaddr_stringify(&reg->us));
 	refresh = reg->refresh;
-	registered = reg->registered;
+	if (reg->registered) {
+		state = "Registered";
+	} else if (reg->attempted) {
+		state = "Failed";
+	} else {
+		state = "Pending";
+	}
 	ast_mutex_unlock(&registry_state_lock);
-	ast_cli(a->fd, FORMAT, host, reg->req->username, perceived, refresh, registered ? "Registered" : "Not Registered");
+	ast_cli(a->fd, FORMAT, host, reg->req->username, perceived, refresh, state);
 	return 1;
 }
 

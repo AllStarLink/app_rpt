@@ -376,8 +376,8 @@ int tlb_query_callsign(const char *node, char *callsign, int callsignlen)
 
 /*!
  * \brief AllStar Network node lookup by dns.
- * Calling routine should pass a buffer for nodedata and nodedatalength
- * of sufficient length. A typical response is
+ * Pass NULL and zero to check whether a node resolves without returning
+ * connection data. When a buffer is supplied, a typical response is
  * "radio@123.123.123.123:4569/50000,123.123.123.123
  * This routine uses the SRV and A/AAAA records provided by AllStarLink
  *
@@ -414,10 +414,6 @@ static int node_lookup_bydns(const char *node, char *nodedata, size_t nodedatale
 	if (node_length < 4 || node_length > (size_t) rpt_max_dns_node_length) {
 		return -1;
 	}
-
-	/* make sure we have buffers to return the data */
-	ast_assert(nodedata != NULL);
-	ast_assert(nodedatalength > 0);
 
 	/* To resolve node information we first lookup the SRV record */
 
@@ -590,15 +586,20 @@ static int node_lookup_bydns(const char *node, char *nodedata, size_t nodedatale
 		}
 	}
 
+	if (!addr_v6[0] && !addr_v4[0]) {
+		ast_debug(4, "No A/AAAA results returned for %s\n", hostname);
+		return -1;
+	}
+	if (!nodedata || !nodedatalength) {
+		return 0;
+	}
+
 	if (addr_v6[0] && addr_v4[0]) {
 		res = snprintf(nodedata, nodedatalength, "radio@([%s],%s):%d/%s,([%s],%s)", addr_v6, addr_v4, iaxport, node, addr_v6, addr_v4);
 	} else if (addr_v6[0]) {
 		res = snprintf(nodedata, nodedatalength, "radio@[%s]:%d/%s,[%s]", addr_v6, iaxport, node, addr_v6);
-	} else if (addr_v4[0]) {
-		res = snprintf(nodedata, nodedatalength, "radio@%s:%d/%s,%s", addr_v4, iaxport, node, addr_v4);
 	} else {
-		ast_debug(4, "No A/AAAA results returned for %s\n", hostname);
-		return -1;
+		res = snprintf(nodedata, nodedatalength, "radio@%s:%d/%s,%s", addr_v4, iaxport, node, addr_v4);
 	}
 
 	if (res < 0 || (size_t) res >= nodedatalength) {
@@ -618,7 +619,7 @@ static int node_lookup_bydns_cached(const char *node, char *nodedata, size_t nod
 	}
 
 	if (cache->dns_lookup_attempted && !strcmp(cache->node, node)) {
-		if (!cache->dns_lookup_result) {
+		if (!cache->dns_lookup_result && nodedata && nodedatalength) {
 			ast_copy_string(nodedata, cache->nodedata, nodedatalength);
 		}
 		return cache->dns_lookup_result;
@@ -628,7 +629,7 @@ static int node_lookup_bydns_cached(const char *node, char *nodedata, size_t nod
 	ast_copy_string(cache->node, node, sizeof(cache->node));
 	cache->dns_lookup_result = result;
 	cache->dns_lookup_attempted = 1;
-	if (!result) {
+	if (!result && nodedata && nodedatalength) {
 		ast_copy_string(nodedata, cache->nodedata, nodedatalength);
 	}
 
@@ -670,7 +671,9 @@ static int node_lookup_internal(struct rpt *myrpt, char *digitbuf, char *nodedat
 	/* try to look up the node using dns */
 	if (rpt_node_lookup_method == LOOKUP_BOTH || rpt_node_lookup_method == LOOKUP_DNS) {
 		if (!node_lookup_bydns_cached(digitbuf, nodedata, nodedatalength, cache)) {
-			ast_debug(4, "Resolved by DNS: node %s to %s\n", digitbuf, nodedata);
+			if (nodedata && nodedatalength) {
+				ast_debug(4, "Resolved by DNS: node %s to %s\n", digitbuf, nodedata);
+			}
 			return 0;
 		}
 	}
