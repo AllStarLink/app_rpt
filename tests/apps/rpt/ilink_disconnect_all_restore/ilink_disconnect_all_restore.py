@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ilink_common import IlinkTestBase  # noqa: E402
+from rpt_test_common import RptTestBase  # noqa: E402
 
 
 LOGGER = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ def _parse_link_set(value):
     return set(parts[1:])
 
 
-class IlinkDisconnectAllRestoreTest(IlinkTestBase):
+class IlinkDisconnectAllRestoreTest(RptTestBase):
     """Verify ilink 6 disconnects/saves all modes and ilink 16 restores them."""
 
     def start(self, ami):
@@ -28,19 +28,10 @@ class IlinkDisconnectAllRestoreTest(IlinkTestBase):
         self.wait_for_ready(('123', '654', '456', '789'), self._connect_all)
 
     def _connect_all(self):
-        # Issue each connect after the prior one is established so cmdAction
-        # is never busy on node 456.
-        self.send_rpt_cmd('rpt cmd 456 ilink 13 123', lambda _o:
-            self.wait_for_lstats(
-                '456', lambda l: l.get('123', {}).get('state') == 'ESTABLISHED',
-                'connect 456->123',
-                lambda _l1: self.send_rpt_cmd('rpt cmd 456 ilink 2 789', lambda _o2:
-                    self.wait_for_lstats(
-                        '456', lambda l: l.get('789', {}).get('state') == 'ESTABLISHED',
-                        'connect 456->789',
-                        lambda _l2: self.send_rpt_cmd('rpt cmd 456 ilink 18 654', lambda _o3:
-                            self._verify_all_connected('initial connect',
-                                                       self._disconnect_all))))))
+        self.connect_links(
+            '456', ((13, '123'), (2, '789'), (18, '654')),
+            lambda: self._verify_all_connected('initial connect',
+                                               self._disconnect_all))
 
     def _verify_all_connected(self, label, next_fn):
         def _lstats_ok(links):

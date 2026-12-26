@@ -6,13 +6,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ilink_common import IlinkTestBase  # noqa: E402
+from rpt_test_common import RptTestBase  # noqa: E402
 
 
 LOGGER = logging.getLogger(__name__)
 
 
-class IlinkConnectDisconnectTest(IlinkTestBase):
+class IlinkConnectDisconnectTest(RptTestBase):
     """Exercise every single-link connect and disconnect ilink command."""
 
     def start(self, ami):

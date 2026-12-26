@@ -7,13 +7,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ilink_common import IlinkTestBase  # noqa: E402
+from rpt_test_common import RptTestBase  # noqa: E402
 
 
 LOGGER = logging.getLogger(__name__)
 
 
-class IlinkMiscTest(IlinkTestBase):
+class IlinkMiscTest(RptTestBase):
     """Exercise ilink 9, 10, 17, and 200-215."""
 
     def __init__(self, test_path='', test_config=None):
@@ -29,10 +29,7 @@ class IlinkMiscTest(IlinkTestBase):
             self.mdc_events.append(event)
 
     def _connect(self):
-        self.send_rpt_cmd('rpt cmd 456 ilink 3 123', lambda _o:
-            self.wait_for_vars(
-                '456', {'RPT_ALINKS': '1,123TU'},
-                'connect 456->123', lambda _v: self._step_ilink9_private()))
+        self.connect_links('456', ((3, '123'),), self._step_ilink9_private)
 
     def _step_ilink9_private(self):
         offset = len(self.read_full_log())
@@ -40,8 +37,8 @@ class IlinkMiscTest(IlinkTestBase):
             self.wait_for_log(
                 r'Private Text Message for 123 From 456:\s+hello',
                 'ilink 9 private text message',
-                lambda _m: self.wait_for_log(
-                    r"Received text over link: 'T 456 COMPLETE'",
+                lambda _m: self.wait_for_link_text(
+                    'T 456 COMPLETE',
                     'ilink 9 private COMPLETE',
                     lambda _m2: (LOGGER.info('ilink 9 private text passed'),
                                  self._step_ilink9_broadcast()),
@@ -54,8 +51,8 @@ class IlinkMiscTest(IlinkTestBase):
             self.wait_for_log(
                 r'Text Message From 456:\s+broadcast',
                 'ilink 9 broadcast text message',
-                lambda _m: self.wait_for_log(
-                    r"Received text over link: 'T 456 COMPLETE'",
+                lambda _m: self.wait_for_link_text(
+                    'T 456 COMPLETE',
                     'ilink 9 broadcast COMPLETE',
                     lambda _m2: (LOGGER.info('ilink 9 broadcast text passed'),
                                  self._step_ilink10()),
@@ -68,14 +65,12 @@ class IlinkMiscTest(IlinkTestBase):
             self.wait_for_log(
                 r'@@@@ ilink param = 10,',
                 'ilink 10 invoked',
-                lambda _m: self.call_later(0.4, lambda: self._after_ilink10(offset)),
+                lambda _m: self.expect_log_absent(
+                    'T 456 COMPLETE', 'ilink 10 (unused)',
+                    self._after_ilink10, start_offset=offset),
                 start_offset=offset))
 
-    def _after_ilink10(self, offset):
-        chunk = self.read_full_log()[offset:]
-        if 'T 456 COMPLETE' in chunk:
-            self.fail('ilink 10 (unused) unexpectedly sent COMPLETE')
-            return
+    def _after_ilink10(self):
         self.get_rpt_vars('456', lambda v: (
             self.fail('ilink 10 broke link: %r' % v)
             if v.get('RPT_ALINKS') != '1,123TU'
@@ -106,17 +101,12 @@ class IlinkMiscTest(IlinkTestBase):
             self.wait_for_log(
                 r'@@@@ ilink param = 200,',
                 'ilink 200 SOURCE_RPT invoked',
-                lambda _m: self.call_later(
-                    0.8, lambda: self._after_ilink200_rpt(offset)),
+                lambda _m: self.expect_log_absent(
+                    'dtmf_local_timer', 'ilink 200 SOURCE_RPT',
+                    lambda: (LOGGER.info('ilink 200 from SOURCE_RPT correctly ignored'),
+                             self._step_ilink200_to_215_phone()),
+                    start_offset=offset, delay=0.8),
                 start_offset=offset))
-
-    def _after_ilink200_rpt(self, offset):
-        chunk = self.read_full_log()[offset:]
-        if 'dtmf_local_timer' in chunk:
-            self.fail('ilink 200 from SOURCE_RPT unexpectedly triggered do_dtmf_local')
-            return
-        LOGGER.info('ilink 200 from SOURCE_RPT correctly ignored')
-        self._step_ilink200_to_215_phone()
 
     def _step_ilink200_to_215_phone(self):
         self.phone_offset = len(self.read_full_log())
