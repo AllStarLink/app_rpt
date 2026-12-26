@@ -1,0 +1,38 @@
+testinfo:
+    summary: 'Test ilink 4 (enter command mode)'
+    description: |
+        Verifies ilink 4 is a no-op with no links, rejects an unknown node
+        without entering command mode, sends REMALREADY for self and when
+        already in command mode, sends REMGO when entering command mode on a
+        connected peer, and works with node 0 (lastlinknode) after exiting
+        command mode with #.
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'ilink_cmd_mode.IlinkCmdModeTest'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 30
+    stop-after-scenarios: False
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'func_callerid'
+        - asterisk: 'func_channel'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
