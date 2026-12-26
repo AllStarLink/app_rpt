@@ -1286,13 +1286,19 @@ static void startoutstream(struct rpt *myrpt)
 	} else if (fcntl(myrpt->outstreampipe[1], F_SETFL, O_NONBLOCK) == -1) {
 		ast_log(LOG_ERROR, "Cannot set pipe to NONBLOCK: %s", strerror(errno));
 		ast_free(str);
+		close(myrpt->outstreampipe[0]);
+		close(myrpt->outstreampipe[1]);
+		myrpt->outstreampipe[0] = -1;
+		myrpt->outstreampipe[1] = -1;
 		return;
 	}
 	myrpt->outstreampid = ast_safe_fork(0);
 	if (myrpt->outstreampid == -1) {
 		ast_log(LOG_ERROR, "fork() failed: %s\n", strerror(errno));
 		ast_free(str);
+		close(myrpt->outstreampipe[0]);
 		close(myrpt->outstreampipe[1]);
+		myrpt->outstreampipe[0] = -1;
 		myrpt->outstreampipe[1] = -1;
 		return;
 	} else if (!myrpt->outstreampid) {
