@@ -590,6 +590,7 @@ static int node_lookup_bydns(const char *node, char *nodedata, size_t nodedatale
 		ast_debug(4, "No A/AAAA results returned for %s\n", hostname);
 		return -1;
 	}
+
 	if (!nodedata || !nodedatalength) {
 		return 0;
 	}
