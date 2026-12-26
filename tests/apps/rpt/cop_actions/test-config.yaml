@@ -1,0 +1,41 @@
+testinfo:
+    summary: 'Test COP action, mode, diagnostic, and link-control commands'
+    description: |
+        Verifies COP 4, 5, 6 (SOURCE_RPT ignored / SOURCE_PHONE keys), 21-26,
+        27/28 (DAQ error paths), 32 (padtest), 33-35 (dynamic telemetry),
+        36-39 (SOURCE_RPT rejected / SOURCE_PHONE accepted with
+        phonelinkdynamic=yes), 42-44, 45-47 (link activity timer), 48 (page),
+        55, 56-59 (RX/TX CTCSS), 60 (MDC1200 burst + short arg), 61/62/65
+        (ignored on non-USB channel), and 63/64 (app_gps not loaded warning).
+        COP 1 (killall -9 asterisk) is intentionally skipped.
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'cop_actions.CopActionsTest'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 60
+    stop-after-scenarios: False
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_rpt'
+        - asterisk: 'app_senddtmf'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'func_callerid'
+        - asterisk: 'func_channel'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'

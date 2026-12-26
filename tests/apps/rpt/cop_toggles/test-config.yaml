@@ -1,0 +1,37 @@
+testinfo:
+    summary: 'Test COP state toggle and system-state commands'
+    description: |
+        Verifies COP 2/3 (txdisable), 7/8 (TOT), 9/10 (autopatch), 11/12
+        (linking), 13/14 (system state query/change + invalid digit),
+        15/16 (scheduler), 17/18 (user functions), 19/20 (alternate tail),
+        49/50 (incoming connections), and 51/52/53/54 (sleep mode).
+
+test-modules:
+    add-test-to-search-path: True
+    test-object:
+        config-section: test-object-config
+        typename: 'cop_toggles.CopTogglesTest'
+
+test-object-config:
+    connect-ami: True
+    reactor-timeout: 60
+    stop-after-scenarios: False
+
+properties:
+    tags:
+        - dial
+        - apps
+    dependencies:
+        - python: 'twisted'
+        - python: 'starpy'
+        - asterisk: 'app_dial'
+        - asterisk: 'app_rpt'
+        - asterisk: 'bridge_softmix'
+        - asterisk: 'chan_bridge_media'
+        - asterisk: 'chan_iax2'
+        - asterisk: 'codec_ulaw'
+        - asterisk: 'func_callerid'
+        - asterisk: 'func_channel'
+        - asterisk: 'pbx_config'
+        - asterisk: 'res_curl'
+        - asterisk: 'res_timing_timerfd'
