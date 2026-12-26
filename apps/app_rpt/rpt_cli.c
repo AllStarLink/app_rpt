@@ -1172,7 +1172,11 @@ static int rpt_do_cmd(int fd, int argc, const char *const *argv)
 	}
 
 	rpt_mutex_unlock(&myrpt->lock);
-	return (busy ? RESULT_FAILURE : RESULT_SUCCESS);
+	if (busy) {
+		ast_cli(fd, "Node %s is busy.\n", argv[2]);
+		return RESULT_FAILURE;
+	}
+	return RESULT_SUCCESS;
 }
 
 /*! \brief Set a node's main channel variable from the command line */
