@@ -3848,9 +3848,7 @@ static inline int periodic_process_link(struct rpt *myrpt, struct rpt_link *l, c
 
 /*!
  * \brief Post keyup data to a URL configured in myrpt->p.statpost_url.
- * \note Must be called locked.  This is only called when a keypost timer
- * has been reset for a short trigger.  Otherwise this data is included
- * with a link_post message.
+ * \note Must be called locked. Only used for optional local key/unkey reports.
  * \param myrpt The rpt structure
  */
 static inline void do_key_post(struct rpt *myrpt)
@@ -3896,10 +3894,10 @@ static inline int do_link_post(struct rpt *myrpt)
 
 	ast_str_append(&str, 0,
 		"&apprptvers=%d.%d.%d&apprptuptime=%d&totalkerchunks=%d&totalkeyups=%d&totaltxtime=%d&timeouts=%d&totalexecdcommands=%d&"
-		"keyed=%d&keytime=%d",
+		"keyed=%d&keytime=%d&lastkeyup=%lld&lastnetkeyup=%lld",
 		VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, (int) (now - starttime), myrpt->totalkerchunks, myrpt->totalkeyups,
 		(int) myrpt->totaltxtime / 1000, myrpt->timeouts, myrpt->totalexecdcommands, myrpt->keyed,
-		myrpt->lastkeyedtime ? ((int) (now - myrpt->lastkeyedtime)) : 0);
+		myrpt->lastkeyedtime ? ((int) (now - myrpt->lastkeyedtime)) : 0, (long long) myrpt->lastkeyup, (long long) myrpt->lastnetkeyup);
 	rpt_mutex_unlock(&myrpt->lock);
 	statpost(myrpt, str);
 	rpt_mutex_lock(&myrpt->lock);
@@ -3930,6 +3928,7 @@ static inline void rpt_keyed(struct rpt *myrpt, int delay)
 	/* Set the actual keyed state */
 	myrpt->keyed = 1;
 	time(&myrpt->lastkeyedtime);
+	myrpt->lastkeyup = myrpt->lastkeyedtime;
 	myrpt->keypost = RPT_KEYPOST_ACTIVE;
 	myrpt->first_keyup_timer = 0;
 	myrpt->first_keyup_inactivity_timer = myrpt->p.first_keyup_inactivity_time;
@@ -3951,12 +3950,12 @@ static inline int update_timers(struct rpt *myrpt, const int elap, const int tot
 		queue_id(myrpt);
 	}
 
-	/* IF a new keyup occurs, we set keypost and trigger do_key_post()
-	 * otherwise, these messages are handled by do_link_post()
-	 */
+	/* Always consume pending changes, even when only periodic reports are enabled. */
 	if (myrpt->keypost == RPT_KEYPOST_ACTIVE) {
 		myrpt->keypost = RPT_KEYPOST_NONE;
-		do_key_post(myrpt);
+		if (myrpt->p.statpost_keyevents) {
+			do_key_post(myrpt);
+		}
 	}
 
 	/* Keep track of time keyed */

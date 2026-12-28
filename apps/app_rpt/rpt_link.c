@@ -509,6 +509,9 @@ void rpt_link_set_lastrx(struct rpt *myrpt, struct rpt_link *l, int rx)
 	}
 	l->lastrx = keyed;
 	if (keyed) {
+		if (!myrpt->remrx_links) {
+			time(&myrpt->lastnetkeyup);
+		}
 		myrpt->remrx_links++;
 		if (l->mode < MODE_LOCAL_MONITOR) {
 			myrpt->remrx_links_txable++;
