@@ -4526,6 +4526,10 @@ static inline int rxchannel_read(struct rpt *myrpt, const int lasttx)
 						if (!strcasecmp(f->data.ptr, myrpt->p.locallist[x])) {
 							myrpt->localoverride = 1;
 							myrpt->keyed = 0;
+							/* Local override accepts the key-up before the delay expires. */
+							if (myrpt->first_keyup_timer) {
+								time(&myrpt->lastkeyup);
+							}
 							myrpt->first_keyup_timer = 0;
 							myrpt->first_keyup_inactivity_timer = myrpt->p.first_keyup_inactivity_time;
 							break;
