@@ -25,10 +25,7 @@ class IlinkDisconnectAllRestoreTest(RptTestBase):
 
     def start(self, ami):
         self.log_offset = 0
-        self.send_cli(
-            'iax2 set debug on',
-            lambda _o, _r: self.wait_for_ready(
-                ('123', '654', '456', '789'), self._connect_all))
+        self.wait_for_ready(('123', '654', '456', '789'), self._connect_all)
 
     def _connect_all(self):
         self.connect_links(
