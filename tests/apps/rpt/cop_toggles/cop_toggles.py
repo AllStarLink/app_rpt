@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -93,7 +94,7 @@ class CopTogglesTest(RptTestBase):
         offset = len(self.read_full_log())
         self.send_cli('rpt fun 456 *914A', lambda _o, _r:
             self.wait_for_log(
-                r'@@@@ action: cop, param = 14\s*\n.*collect_function_digits: rv=2\b',
+                r'@@@@ action: cop, param = 14(?:(?!@@@@ action:).)*?collect_function_digits: rv=2\b',
                 'cop 14 invalid non-digit returned DC_ERROR',
                 lambda _m: self.expect_log_absent(
                     'T 456 ARB_ALPHA,SS',
@@ -103,7 +104,8 @@ class CopTogglesTest(RptTestBase):
                         'cop 14 invalid left state at 2',
                         lambda _s: self._step_sleep_disabled()),
                     start_offset=offset),
-                start_offset=offset))
+                start_offset=offset,
+                flags=re.DOTALL))
 
     def _step_sleep_disabled(self):
         # cop 53/54 are silent no-ops while sleep mode is disabled.
