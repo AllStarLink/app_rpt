@@ -106,47 +106,40 @@ class StatusLocalAndGuardsTest(RptTestBase):
                     start_offset=offset),
                 start_offset=offset))
 
-    def _assert_status3_blocked(self, label, next_fn):
+    def _assert_status3_blocked_then(self, label, fence_cmd, fence_label, next_fn):
+        # Fence status 3 with the next command that emits ARB_ALPHA so
+        # cmdAction guarantees the blocked status 3 finished before checking
+        # log absence.
         offset = len(self.read_full_log())
         self.send_rpt_cmd('rpt cmd 456 status 3', lambda _o:
-            self.expect_log_absent(
-                ('@@@@ status param = 3,', 'mode=STATS_VERSION'),
-                '%s status 3 guard' % label,
-                lambda: (LOGGER.info('%s: status 3 blocked as expected', label),
-                         next_fn()),
-                start_offset=offset))
+            self.send_rpt_cmd(fence_cmd, lambda _o2:
+                self.wait_for_telemetry_mode(
+                    'ARB_ALPHA', fence_label,
+                    lambda _m: self.expect_log_absent(
+                        ('@@@@ status param = 3,', 'mode=STATS_VERSION'),
+                        '%s status 3 guard' % label,
+                        lambda: (LOGGER.info('%s: status 3 blocked as expected', label),
+                                 next_fn()),
+                        start_offset=offset, delay=0),
+                    start_offset=offset)))
 
     def _step_userfundisable(self):
         offset = len(self.read_full_log())
         self.send_rpt_cmd('rpt cmd 456 cop 18', lambda _o:
             self.wait_for_telemetry_mode(
                 'ARB_ALPHA', 'cop 18 userfundisable',
-                lambda _m: self._assert_status3_blocked(
-                    'userfundisable', self._step_userfunenable),
-                start_offset=offset))
-
-    def _step_userfunenable(self):
-        offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 456 cop 17', lambda _o:
-            self.wait_for_telemetry_mode(
-                'ARB_ALPHA', 'cop 17 userfunenable',
-                lambda _m: self._step_txdisable(),
+                lambda _m: self._assert_status3_blocked_then(
+                    'userfundisable', 'rpt cmd 456 cop 17',
+                    'cop 17 userfunenable', self._step_txdisable),
                 start_offset=offset))
 
     def _step_txdisable(self):
         # cop 3 sets txdisable=1 without emitting telemetry; wait briefly so
         # cmdAction returns to idle before sending status 3.
         self.send_rpt_cmd('rpt cmd 456 cop 3', lambda _o:
-            self.call_later(0.3, lambda: self._assert_status3_blocked(
-                'txdisable', self._step_txenable_and_verify)))
-
-    def _step_txenable_and_verify(self):
-        offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 456 cop 2', lambda _o:
-            self.wait_for_telemetry_mode(
-                'ARB_ALPHA', 'cop 2 txenable',
-                lambda _m: self._step_status3_restored(),
-                start_offset=offset))
+            self.call_later(0.3, lambda: self._assert_status3_blocked_then(
+                'txdisable', 'rpt cmd 456 cop 2',
+                'cop 2 txenable', self._step_status3_restored)))
 
     def _step_status3_restored(self):
         offset = len(self.read_full_log())

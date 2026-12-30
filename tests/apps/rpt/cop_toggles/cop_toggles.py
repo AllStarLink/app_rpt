@@ -108,17 +108,22 @@ class CopTogglesTest(RptTestBase):
                 flags=re.DOTALL))
 
     def _step_sleep_disabled(self):
-        # cop 53/54 are silent no-ops while sleep mode is disabled.
+        # cop 53/54 are silent no-ops while sleep mode is disabled. Fence with
+        # cop 52 (already disabled, unconditionally emits SLPDS) so cmdAction
+        # guarantees both 53 and 54 finished before checking log absence.
         offset = len(self.read_full_log())
         self.send_rpt_cmd('rpt cmd 456 cop 53', lambda _o:
-            self.expect_log_absent(
-                'T 456 ARB_ALPHA,AWAKE', 'cop 53 while sleep disabled',
-                lambda: self.send_rpt_cmd('rpt cmd 456 cop 54', lambda _o2:
-                    self.expect_log_absent(
-                        'T 456 ARB_ALPHA,SLEEP', 'cop 54 while sleep disabled',
-                        self._step_sleep_sequence,
-                        start_offset=offset)),
-                start_offset=offset))
+            self.send_rpt_cmd('rpt cmd 456 cop 54', lambda _o2:
+                self.send_rpt_cmd('rpt cmd 456 cop 52', lambda _o3:
+                    self.wait_for_link_text(
+                        'T 456 ARB_ALPHA,SLPDS',
+                        'cop 52 fence after sleep-disabled 53/54',
+                        lambda _m: self.expect_log_absent(
+                            ('T 456 ARB_ALPHA,AWAKE', 'T 456 ARB_ALPHA,SLEEP'),
+                            'cop 53/54 while sleep disabled',
+                            self._step_sleep_sequence,
+                            start_offset=offset, delay=0),
+                        start_offset=offset))))
 
     def _step_sleep_sequence(self):
         # Enable sleep (51), sleep (54), wake (53), disable (52).

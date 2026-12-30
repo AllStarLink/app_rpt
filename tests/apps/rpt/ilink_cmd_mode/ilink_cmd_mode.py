@@ -38,11 +38,20 @@ class IlinkCmdModeTest(RptTestBase):
     def _step_unknown_node(self):
         offset = len(self.read_full_log())
         self.send_rpt_cmd('rpt cmd 456 ilink 4 999', lambda _o:
-            self.expect_log_absent(
-                'T 456 REMGO', 'ilink 4 unknown node 999',
-                lambda: (LOGGER.info('ilink 4 with unknown node 999 correctly did not send REMGO'),
-                         self._step_self()),
-                start_offset=offset, delay=0.5))
+            self.wait_for_log(
+                r'@@@@ ilink param = 4,999,',
+                'ilink 4 unknown node 999 invoked',
+                lambda _m: self.wait_for_telemetry_mode(
+                    'REMNOTFOUND', 'ilink 4 unknown node 999 REMNOTFOUND',
+                    lambda _m2: self.expect_log_absent(
+                        'mode=REMGO', 'ilink 4 unknown node 999',
+                        lambda: (LOGGER.info(
+                            'ilink 4 with unknown node 999 correctly emitted '
+                            'REMNOTFOUND, not REMGO'),
+                                 self._step_self()),
+                        start_offset=offset, delay=0),
+                    start_offset=offset),
+                start_offset=offset))
 
     def _step_self(self):
         offset = len(self.read_full_log())

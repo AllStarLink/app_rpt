@@ -97,26 +97,25 @@ class AutopatchTest(RptTestBase):
         self.send_rpt_cmd('rpt cmd 456 cop 10', lambda _o:
             self.wait_for_link_text(
                 'T 456 ARB_ALPHA,APDIS', 'cop 10 autopatchdisable',
-                lambda _m: self._assert_up_blocked(
-                    'autopatchdisable', self._step_reenable_autopatch),
+                lambda _m: self._assert_up_blocked_then_reenable(),
                 start_offset=offset))
 
-    def _assert_up_blocked(self, label, next_fn):
+    def _assert_up_blocked_then_reenable(self):
+        # Fence autopatchup with cop 9 (APENA) so cmdAction guarantees the
+        # blocked autopatchup finished before checking log absence.
         offset = len(self.read_full_log())
         self.send_rpt_cmd(
             'rpt cmd 456 autopatchup "context=autopatch-test,exten=555,quiet=1"',
-            lambda _o: self.expect_log_absent(
-                '@@@@ Autopatch up', label + ' blocks autopatchup',
-                lambda: (LOGGER.info('%s blocked autopatchup', label), next_fn()),
-                start_offset=offset))
-
-    def _step_reenable_autopatch(self):
-        offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 456 cop 9', lambda _o:
-            self.wait_for_link_text(
-                'T 456 ARB_ALPHA,APENA', 'cop 9 autopatchenable',
-                lambda _m: self._step_txdisable_guard(),
-                start_offset=offset))
+            lambda _o: self.send_rpt_cmd('rpt cmd 456 cop 9', lambda _o2:
+                self.wait_for_link_text(
+                    'T 456 ARB_ALPHA,APENA', 'cop 9 autopatchenable',
+                    lambda _m: self.expect_log_absent(
+                        '@@@@ Autopatch up',
+                        'autopatchdisable blocks autopatchup',
+                        lambda: (LOGGER.info('autopatchdisable blocked autopatchup'),
+                                 self._step_txdisable_guard()),
+                        start_offset=offset, delay=0),
+                    start_offset=offset)))
 
     def _step_txdisable_guard(self):
         # Bring patch up, disable tx (cop 3), confirm autopatchdn is blocked,
@@ -129,26 +128,27 @@ class AutopatchTest(RptTestBase):
                 lambda _v: self.send_rpt_cmd('rpt cmd 456 cop 3', lambda _o2:
                     self.wait_for_stats(
                         '456', {'System': 'DISABLED'}, 'cop 3 txdisable',
-                        lambda _s: self._assert_dn_blocked_under_txdisable()))))
+                        lambda _s: self._assert_dn_blocked_then_txenable()))))
 
-    def _assert_dn_blocked_under_txdisable(self):
+    def _assert_dn_blocked_then_txenable(self):
+        # Fence autopatchdn with cop 2 (RPTENA) so cmdAction guarantees the
+        # blocked autopatchdn finished before checking log absence.
         offset = len(self.read_full_log())
         self.send_rpt_cmd('rpt cmd 456 autopatchdn', lambda _o:
-            self.expect_log_absent(
-                '@@@@ Autopatch down', 'txdisable blocks autopatchdn',
-                lambda: (LOGGER.info('txdisable blocked autopatchdn'),
-                         self._step_txenable_and_dn()),
-                start_offset=offset))
+            self.send_rpt_cmd('rpt cmd 456 cop 2', lambda _o2:
+                self.wait_for_link_text(
+                    'T 456 ARB_ALPHA,RPTENA', 'cop 2 txenable',
+                    lambda _m: self.expect_log_absent(
+                        '@@@@ Autopatch down', 'txdisable blocks autopatchdn',
+                        lambda: (LOGGER.info('txdisable blocked autopatchdn'),
+                                 self._step_dn_after_txenable()),
+                        start_offset=offset, delay=0),
+                    start_offset=offset)))
 
-    def _step_txenable_and_dn(self):
-        offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 456 cop 2', lambda _o:
-            self.wait_for_link_text(
-                'T 456 ARB_ALPHA,RPTENA', 'cop 2 txenable',
-                lambda _m: self.send_rpt_cmd('rpt cmd 456 autopatchdn', lambda _o2:
-                    self.wait_for_vars(
-                        '456', {'RPT_AUTOPATCHUP': '0'},
-                        'autopatchdn after txenable',
-                        lambda _v: (LOGGER.info('All autopatch checks passed'),
-                                    self.pass_test()))),
-                start_offset=offset))
+    def _step_dn_after_txenable(self):
+        self.send_rpt_cmd('rpt cmd 456 autopatchdn', lambda _o2:
+            self.wait_for_vars(
+                '456', {'RPT_AUTOPATCHUP': '0'},
+                'autopatchdn after txenable',
+                lambda _v: (LOGGER.info('All autopatch checks passed'),
+                            self.pass_test())))
