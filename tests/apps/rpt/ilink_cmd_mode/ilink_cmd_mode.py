@@ -36,17 +36,20 @@ class IlinkCmdModeTest(RptTestBase):
         self.connect_links('456', ((3, '123'),), self._step_unknown_node)
 
     def _step_unknown_node(self):
+        # Use a 6-digit unknown node so strlen >= longestnode (at least
+        # rpt_max_dns_node_length == 6 even with file-only lookup) and
+        # rpt_find_node() returns RPT_NODE_NOT_FOUND instead of RPT_CONTINUE.
         offset = len(self.read_full_log())
-        self.send_rpt_cmd('rpt cmd 456 ilink 4 999', lambda _o:
+        self.send_rpt_cmd('rpt cmd 456 ilink 4 999999', lambda _o:
             self.wait_for_log(
-                r'@@@@ ilink param = 4,999,',
-                'ilink 4 unknown node 999 invoked',
+                r'@@@@ ilink param = 4,999999,',
+                'ilink 4 unknown node 999999 invoked',
                 lambda _m: self.wait_for_telemetry_mode(
-                    'REMNOTFOUND', 'ilink 4 unknown node 999 REMNOTFOUND',
+                    'REMNOTFOUND', 'ilink 4 unknown node 999999 REMNOTFOUND',
                     lambda _m2: self.expect_log_absent(
-                        'mode=REMGO', 'ilink 4 unknown node 999',
+                        'mode=REMGO', 'ilink 4 unknown node 999999',
                         lambda: (LOGGER.info(
-                            'ilink 4 with unknown node 999 correctly emitted '
+                            'ilink 4 with unknown node 999999 correctly emitted '
                             'REMNOTFOUND, not REMGO'),
                                  self._step_self()),
                         start_offset=offset, delay=0),
