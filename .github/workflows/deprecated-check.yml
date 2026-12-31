@@ -1,0 +1,93 @@
+name: "Deprecated function check"
+
+on:
+  pull_request:
+    branches: [ master ]
+    types: [ opened, synchronize, reopened ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deprecated-check:
+    name: "Check changed lines for deprecated functions"
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/allstarlink/asl3-ci:latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: /
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed C/H lines
+        id: changes
+        run: |
+          set -eu
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ -n "${{ github.base_ref }}" ]; then
+            BASE_REF="origin/${{ github.base_ref }}"
+          else
+            BASE_REF="HEAD~1"
+          fi
+          HEAD_REF="HEAD"
+          echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
+          echo "head_ref=$HEAD_REF" >> "$GITHUB_OUTPUT"
+
+          rc=0
+          python3 "$GITHUB_WORKSPACE/.dev/check-deprecated.py" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --base "$BASE_REF" \
+            --head "$HEAD_REF" \
+            --has-c-changes || rc=$?
+
+          if [ "$rc" -eq 2 ]; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 0 ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$rc"
+          fi
+
+      - name: Build app_rpt and capture compiler warnings
+        if: steps.changes.outputs.has_changes == 'true'
+        run: |
+          set -euo pipefail
+          if [ -d /app_rpt ]; then
+            mv /app_rpt /app_rpt-CI
+          fi
+          cp -a "$GITHUB_WORKSPACE" /app_rpt
+          cd /
+          /asl3-asterisk/build-asl3 -t source build install 2>&1 | tee /tmp/app_rpt_build.log
+
+      - name: Check changed lines for deprecated functions
+        if: steps.changes.outputs.has_changes == 'true'
+        run: |
+          set -eu
+          HEADER_ARGS=(
+            --header-dir "$GITHUB_WORKSPACE/include"
+            --header-dir "$GITHUB_WORKSPACE/apps"
+            --header-dir "$GITHUB_WORKSPACE/channels"
+            --header-dir "$GITHUB_WORKSPACE/res"
+            --header-dir "$GITHUB_WORKSPACE/utils"
+          )
+
+          # Include Asterisk headers installed in the CI image / source tree
+          for dir in /usr/include/asterisk /asl3-asterisk/*/include/asterisk /usr/src/asterisk*/include/asterisk; do
+            if [ -d "$dir" ]; then
+              HEADER_ARGS+=(--header-dir "$dir")
+            fi
+          done
+
+          python3 "$GITHUB_WORKSPACE/.dev/check-deprecated.py" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --base "${{ steps.changes.outputs.base_ref }}" \
+            --head "${{ steps.changes.outputs.head_ref }}" \
+            --build-log /tmp/app_rpt_build.log \
+            "${HEADER_ARGS[@]}"
