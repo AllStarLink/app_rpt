@@ -29,8 +29,12 @@ jobs:
         id: changes
         run: |
           set -eu
-          BASE_REF="${{ github.event.pull_request.base.sha || 'HEAD~1' }}"
-          HEAD_REF="${{ github.event.pull_request.head.sha || 'HEAD' }}"
+          if [ -n "${{ github.base_ref }}" ]; then
+            BASE_REF="origin/${{ github.base_ref }}"
+          else
+            BASE_REF="HEAD~1"
+          fi
+          HEAD_REF="HEAD"
           echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
           echo "head_ref=$HEAD_REF" >> "$GITHUB_OUTPUT"
 
