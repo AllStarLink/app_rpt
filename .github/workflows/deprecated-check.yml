@@ -17,6 +17,7 @@ jobs:
       image: ghcr.io/allstarlink/asl3-ci:latest
     defaults:
       run:
+        shell: bash
         working-directory: /
     steps:
       - name: Checkout
@@ -29,6 +30,7 @@ jobs:
         id: changes
         run: |
           set -eu
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           if [ -n "${{ github.base_ref }}" ]; then
             BASE_REF="origin/${{ github.base_ref }}"
           else

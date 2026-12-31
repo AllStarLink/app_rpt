@@ -126,11 +126,12 @@ def parse_diff_changed_lines(diff_text: str) -> Dict[str, Set[int]]:
 def get_changed_lines_from_git(
     repo_root: Path, base_ref: str, head_ref: str
 ) -> Dict[str, Set[int]]:
-    cmd = ["git", "-C", str(repo_root), "diff", "-U0", f"{base_ref}...{head_ref}"]
+    git_base = ["git", "-c", "safe.directory=*", "-C", str(repo_root)]
+    cmd = [*git_base, "diff", "-U0", f"{base_ref}...{head_ref}"]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         # Fallback to two-dot diff if merge-base is unavailable
-        cmd = ["git", "-C", str(repo_root), "diff", "-U0", base_ref, head_ref]
+        cmd = [*git_base, "diff", "-U0", base_ref, head_ref]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             raise RuntimeError(
