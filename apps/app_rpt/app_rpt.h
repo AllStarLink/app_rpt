@@ -918,6 +918,7 @@ struct rpt {
 		int linkpost_max_message_len;
 		const char *statpost_url;
 		int statpost_time;
+		rpt_bool statpost_keyevents:1;
 		enum rpt_linkmode linkmode[10];
 		char linkmodedynamic[10];
 		const char *locallist[16];
@@ -980,6 +981,8 @@ struct rpt {
 	struct ao2_container *links;
 	int unkeytocttimer;
 	time_t lastkeyedtime;
+	time_t lastkeyup;	 /* Last accepted local key-up, retained across unkey */
+	time_t lastnetkeyup; /* Last transition from no receiving links to at least one */
 	time_t lasttxkeyedtime;
 	rpt_bool keyed:1;
 	rpt_bool txkeyed:1;
